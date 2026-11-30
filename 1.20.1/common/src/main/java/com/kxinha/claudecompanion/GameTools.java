@@ -62,7 +62,8 @@ public final class GameTools {
 
     // Tool list
 
-    public JsonArray list() {
+    /** Tool list. The companion bot gets only the read only tools and never run_command. */
+    public JsonArray list(boolean bot) {
         JsonArray a = new JsonArray();
         a.add(tool("run_command",
                 "Run one or more Minecraft server commands with operator permission level 4, executed as the player "
@@ -124,15 +125,36 @@ public final class GameTools {
         a.add(tool("get_world_info",
                 "World name, seed, difficulty, hardcore, day count, important game rules, online players with positions.",
                 props(p -> {})));
+        a.add(tool("get_advancements",
+                "Advancement progress of a player (default " + (bot ? "you" : "the player") + "): done count, and for each advancement the title, "
+                        + "description, parent and remaining criteria. Modded advancements included.",
+                props(p -> {
+                    p.add("player", prop("string", "Player name, default " + (bot ? "yourself" : "the player") + "."));
+                    p.add("filter", prop("string", "Optional substring of the id or title, for example nether or story/."));
+                    p.add("include_done", prop("boolean", "Also list finished ones. Default false."));
+                    p.add("limit", prop("integer", "Max entries. Default 60, max 400."));
+                })));
+        if (bot) {
+            JsonArray out = new JsonArray();
+            for (JsonElement e : a) {
+                String n = e.getAsJsonObject().get("name").getAsString();
+                if (com.kxinha.claudecompanion.bot.BotTools.READ_ONLY_GAME_TOOLS.contains(n)) out.add(e);
+            }
+            return out;
+        }
         return a;
     }
 
     // Dispatch
 
-    public JsonObject call(UUID playerId, String name, JsonObject args) throws Exception {
+    public JsonObject call(UUID playerId, String name, JsonObject args, boolean bot) throws Exception {
+        if (bot && !com.kxinha.claudecompanion.bot.BotTools.READ_ONLY_GAME_TOOLS.contains(name)) {
+            throw new IllegalArgumentException("Unknown tool " + name);
+        }
         CompletableFuture<JsonElement> f = server.submit(() -> {
             Ctx ctx = ctx(playerId);
             return switch (name) {
+                case "get_advancements" -> advancements(ctx, args);
                 case "run_command" -> runCommand(ctx, args);
                 case "get_player_state" -> playerState(ctx);
                 case "get_inventory" -> inventory(ctx, args);
@@ -531,6 +553,14 @@ public final class GameTools {
         o.addProperty("mod_count", ClaudeCompanion.platform().mods().size());
         o.addProperty("mod_loader", ClaudeCompanion.platform().loaderName());
         return o;
+    }
+
+    private JsonElement advancements(Ctx c, JsonObject args) {
+        String who = str(args, "player", "");
+        ServerPlayer p = who.isEmpty() ? need(c) : server.getPlayerList().getPlayerByName(who);
+        if (p == null) throw new IllegalArgumentException(who + " is not online.");
+        return com.kxinha.claudecompanion.bot.BotCompat.advancements(p, str(args, "filter", ""),
+                bool(args, "include_done", false), clamp(integer(args, "limit", 60), 1, 400));
     }
 
     // Helpers

@@ -9,6 +9,8 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.logging.LogUtils;
 
+import com.kxinha.claudecompanion.bot.BotManager;
+
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.server.MinecraftServer;
@@ -23,6 +25,7 @@ public final class ClaudeCompanion {
     private static Platform platform;
     private static McpBridge bridge;
     private static SessionManager sessions;
+    private static BotManager bots;
 
     private ClaudeCompanion() {}
 
@@ -41,15 +44,33 @@ public final class ClaudeCompanion {
             bridge = new McpBridge(server);
             bridge.start();
             sessions = new SessionManager(server, bridge);
+            bots = new BotManager(server, sessions);
+            sessions.setBots(bots);
             LOG.info("Claude Companion bridge listening on 127.0.0.1:{}", bridge.port());
         } catch (Exception e) {
             LOG.error("Claude Companion could not start its MCP bridge", e);
             bridge = null;
             sessions = null;
+            bots = null;
+        }
+    }
+
+    /** Called by every loader at the end of each server tick. */
+    public static void serverTick(MinecraftServer server) {
+        BotManager b = bots;
+        if (b == null) return;
+        try {
+            b.tick();
+        } catch (RuntimeException e) {
+            LOG.warn("Claude Companion bot tick failed", e);
         }
     }
 
     public static void serverStopping() {
+        if (bots != null) {
+            bots.shutdown();
+            bots = null;
+        }
         if (sessions != null) {
             sessions.shutdown();
             sessions = null;
@@ -75,6 +96,11 @@ public final class ClaudeCompanion {
                 return true;
             }
         }
+        BotManager b = bots;
+        if (b != null && !BotManager.isBot(player.getUUID())) {
+            MinecraftServer server = player.getServer();
+            if (server != null) server.execute(() -> b.onChat(player, trimmed));
+        }
         return false;
     }
 
@@ -84,15 +110,27 @@ public final class ClaudeCompanion {
                 .then(Commands.argument("message", StringArgumentType.greedyString())
                         .suggests((ctx, builder) -> {
                             String rem = builder.getRemaining().toLowerCase(Locale.ROOT);
-                            List<String> opts = new ArrayList<>(List.of("help", "new", "stop", "status", "model", "effort"));
+                            List<String> opts = new ArrayList<>(List.of("help", "new", "stop", "status", "model", "effort",
+                                    "spawn", "despawn", "goal", "bot"));
                             for (String m : SessionManager.MODELS) opts.add("model " + m);
                             for (String e : SessionManager.EFFORTS) opts.add("effort " + e);
+                            for (String g : List.of("pause", "resume", "clear", "get every advancement")) opts.add("goal " + g);
+                            for (String s : BotManager.BOT_SUBS) opts.add("bot " + s);
+                            for (String m : SessionManager.MODELS) opts.add("bot model " + m);
+                            for (String e : SessionManager.EFFORTS) opts.add("bot effort " + e);
                             for (String s : opts) {
-                                if (s.startsWith(rem) && (rem.contains(" ") || !s.contains(" "))) builder.suggest(s);
+                                int rs = spaces(rem);
+                                if (s.startsWith(rem) && (spaces(s) == rs || s.startsWith("goal ") && rs >= 1)) builder.suggest(s);
                             }
                             return builder.buildFuture();
                         })
                         .executes(ctx -> run(ctx, StringArgumentType.getString(ctx, "message")))));
+    }
+
+    private static int spaces(String s) {
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == ' ') n++;
+        return n;
     }
 
     private static int run(CommandContext<CommandSourceStack> ctx, String text) {

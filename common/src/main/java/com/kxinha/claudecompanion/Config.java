@@ -25,6 +25,21 @@ public final class Config {
     public static volatile boolean allowWeb = true;
     public static volatile boolean fullPcAccess = false;
 
+    public static volatile String botName = "Claude";
+    public static volatile String botModel = "sonnet";
+    public static volatile String botEffort = "low";
+    public static volatile String botWorkingDir = "";
+    public static volatile boolean botAllowWeb = true;
+    public static volatile int botTurnTimeoutSeconds = 900;
+    public static volatile String botExtraInstructions = "";
+    public static volatile boolean botDefend = true;
+    public static volatile boolean botDigForPaths = true;
+    public static volatile int botMaxPathNodes = 40000;
+    public static volatile boolean botSprint = true;
+    public static volatile boolean botTeleportToOwner = true;
+    public static volatile int botTeleportDistance = 48;
+    public static volatile double botFollowDistance = 3.0;
+
     private static Path file;
     private static long lastModified = Long.MIN_VALUE;
 
@@ -56,6 +71,21 @@ public final class Config {
             allowedPlayers = list(p.getProperty("allowedPlayers"), allowedPlayers);
             allowWeb = parseBool(p.getProperty("allowWeb"), allowWeb);
             fullPcAccess = parseBool(p.getProperty("fullPcAccess"), fullPcAccess);
+            String bn = p.getProperty("botName", botName).trim();
+            if (bn.matches("[A-Za-z0-9_]{3,16}")) botName = bn;
+            botModel = p.getProperty("botModel", botModel).trim();
+            botEffort = p.getProperty("botEffort", botEffort).trim();
+            botWorkingDir = p.getProperty("botWorkingDir", botWorkingDir).trim();
+            botAllowWeb = parseBool(p.getProperty("botAllowWeb"), botAllowWeb);
+            botTurnTimeoutSeconds = clamp(parseInt(p.getProperty("botTurnTimeoutSeconds"), botTurnTimeoutSeconds), 60, 7200);
+            botExtraInstructions = p.getProperty("botExtraInstructions", botExtraInstructions).trim();
+            botDefend = parseBool(p.getProperty("botDefend"), botDefend);
+            botDigForPaths = parseBool(p.getProperty("botDigForPaths"), botDigForPaths);
+            botMaxPathNodes = clamp(parseInt(p.getProperty("botMaxPathNodes"), botMaxPathNodes), 2000, 400000);
+            botSprint = parseBool(p.getProperty("botSprint"), botSprint);
+            botTeleportToOwner = parseBool(p.getProperty("botTeleportToOwner"), botTeleportToOwner);
+            botTeleportDistance = clamp(parseInt(p.getProperty("botTeleportDistance"), botTeleportDistance), 12, 512);
+            botFollowDistance = Math.max(1.5, Math.min(16, parseInt(p.getProperty("botFollowDistance"), (int) botFollowDistance)));
             lastModified = mod;
         } catch (IOException | RuntimeException e) {
             ClaudeCompanion.LOG.warn("Could not read {}", file, e);
@@ -94,6 +124,37 @@ public final class Config {
         entry(b, "fullPcAccess", String.valueOf(fullPcAccess),
                 "DANGER. true runs Claude with bypassPermissions and every tool, including Bash, on this computer.",
                 "false (default) allows only the Minecraft tools, reading files, editing Claude's own memory folder and the web.");
+        b.append("# Companion bot (/claude spawn). It is a separate player with its own Claude conversation and memory.\n\n");
+        entry(b, "botName", botName,
+                "Default name for /claude spawn, 3 to 16 letters, digits or underscores.");
+        entry(b, "botModel", botModel,
+                "Model for the bot (sonnet, haiku, opus, fable or a full name). Empty uses your Claude Code default.",
+                "Can also be changed in game with /claude bot model <name>.");
+        entry(b, "botEffort", botEffort,
+                "Reasoning effort for the bot: low, medium, high, xhigh, max. Empty uses the default.",
+                "Can also be changed in game with /claude bot effort <level>.");
+        entry(b, "botWorkingDir", botWorkingDir,
+                "Folder the bot's Claude runs in, which also decides its auto memory. Empty means <game folder>/claudecompanion/bot.");
+        entry(b, "botAllowWeb", String.valueOf(botAllowWeb),
+                "Let the bot use WebSearch and WebFetch (wikis, modpack guides).");
+        entry(b, "botTurnTimeoutSeconds", String.valueOf(botTurnTimeoutSeconds),
+                "One bot turn is cancelled after this many seconds (60 to 7200). There is no limit on the number of turns.");
+        entry(b, "botExtraInstructions", botExtraInstructions,
+                "Extra text added to the bot's instructions, for example a personality or house rules.");
+        entry(b, "botDefend", String.valueOf(botDefend),
+                "Fight monsters that attack the bot or its owner, and run from creepers.");
+        entry(b, "botDigForPaths", String.valueOf(botDigForPaths),
+                "Allow digging through natural blocks when walking somewhere. Player builds are never dug through.");
+        entry(b, "botMaxPathNodes", String.valueOf(botMaxPathNodes),
+                "Path search limit per leg (2000 to 400000). Higher finds longer paths but costs more server time.");
+        entry(b, "botSprint", String.valueOf(botSprint),
+                "Sprint on long straight paths.");
+        entry(b, "botTeleportToOwner", String.valueOf(botTeleportToOwner),
+                "While following, teleport next to the owner when far away or in another dimension, like a tamed wolf.");
+        entry(b, "botTeleportDistance", String.valueOf(botTeleportDistance),
+                "Distance in blocks that triggers that teleport (12 to 512).");
+        entry(b, "botFollowDistance", String.valueOf((int) botFollowDistance),
+                "How close the bot stays when following (2 to 16).");
         try {
             Files.createDirectories(file.getParent());
             try (Writer w = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {

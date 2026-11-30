@@ -9,6 +9,7 @@ import com.kxinha.claudecompanion.Platform;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.ServerChatEvent;
+import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
@@ -29,6 +30,11 @@ public final class ClaudeCompanionForge {
     @SubscribeEvent
     public void onServerStarted(ServerStartedEvent event) {
         ClaudeCompanion.serverStarted(event.getServer());
+    }
+
+    @SubscribeEvent
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase == TickEvent.Phase.END) ClaudeCompanion.serverTick(event.getServer());
     }
 
     @SubscribeEvent

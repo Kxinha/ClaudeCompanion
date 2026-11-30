@@ -18,6 +18,7 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.ServerChatEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 /** NeoForge entry point for Minecraft 1.21.1. */
 @Mod(ClaudeCompanion.MOD_ID)
@@ -26,6 +27,7 @@ public final class ClaudeCompanionNeoForge {
         ClaudeCompanion.init(new NeoForgePlatform());
         NeoForge.EVENT_BUS.addListener((ServerStartedEvent e) -> ClaudeCompanion.serverStarted(e.getServer()));
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent e) -> ClaudeCompanion.serverStopping());
+        NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post e) -> ClaudeCompanion.serverTick(e.getServer()));
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, (ServerChatEvent e) -> {
             if (ClaudeCompanion.onChat(e.getPlayer(), e.getRawText())) e.setCanceled(true);
         });

@@ -22,6 +22,7 @@ public final class SessionManager {
     private final Map<UUID, ClaudeSession> sessions = new ConcurrentHashMap<>();
     private final Path stateFile;
     private final Properties state = new Properties();
+    private volatile com.kxinha.claudecompanion.bot.BotManager bots;
 
     public SessionManager(MinecraftServer server, McpBridge bridge) {
         this.server = server;
@@ -42,6 +43,10 @@ public final class SessionManager {
 
     public McpBridge bridge() {
         return bridge;
+    }
+
+    public void setBots(com.kxinha.claudecompanion.bot.BotManager bots) {
+        this.bots = bots;
     }
 
     public synchronized String sessionId(UUID owner) {
@@ -75,6 +80,11 @@ public final class SessionManager {
     public void handle(CommandSourceStack src, ServerPlayer player, String text) {
         if (!allowed(src, player)) {
             src.sendFailure(Msg.error("You are not allowed to talk to Claude in this world."));
+            return;
+        }
+        String first = text.split("\\s+", 2)[0].toLowerCase(java.util.Locale.ROOT);
+        if (bots != null && com.kxinha.claudecompanion.bot.BotManager.isCommand(first)) {
+            bots.command(src, player, text);
             return;
         }
         UUID owner = player == null ? GameTools.CONSOLE : player.getUUID();
@@ -149,6 +159,7 @@ public final class SessionManager {
         s.info("Talk to me by starting a chat message with " + p + ", or use /claude <message>.");
         s.info("/claude new starts a new conversation, /claude stop cancels, /claude status shows the state.");
         s.info("/claude model <opus|sonnet|haiku|fable> picks the model, /claude effort <low|medium|high|xhigh|max> picks the reasoning effort.");
+        s.info("/claude spawn calls a Claude companion that plays with you in survival, /claude bot help shows its commands.");
         s.info(Config.fullPcAccess
                 ? "Full PC access is ON (Bash and every tool without prompts)."
                 : "I have operator power in this world, can read files, edit my own memory and use the web.");

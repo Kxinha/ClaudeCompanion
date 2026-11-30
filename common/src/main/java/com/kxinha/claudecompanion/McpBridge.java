@@ -25,6 +25,8 @@ import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
+import com.kxinha.claudecompanion.bot.BotTools;
+
 import net.minecraft.server.MinecraftServer;
 
 /**
@@ -39,7 +41,9 @@ public final class McpBridge {
     private final MinecraftServer server;
     private final GameTools tools;
     private final String token;
-    private final Map<String, UUID> contexts = new ConcurrentHashMap<>();
+    private record Binding(UUID id, boolean bot) {}
+
+    private final Map<String, Binding> contexts = new ConcurrentHashMap<>();
     private HttpServer http;
     private ExecutorService pool;
 
@@ -53,7 +57,7 @@ public final class McpBridge {
 
     public void start() throws IOException {
         http = HttpServer.create(new InetSocketAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), 0), 16);
-        pool = Executors.newFixedThreadPool(4, r -> {
+        pool = Executors.newFixedThreadPool(8, r -> {
             Thread t = new Thread(r, "claudecompanion-mcp");
             t.setDaemon(true);
             return t;
@@ -81,7 +85,12 @@ public final class McpBridge {
 
     /** Registers a session key. playerId null means the server console. */
     public void bind(String key, UUID playerId) {
-        contexts.put(key, playerId == null ? GameTools.CONSOLE : playerId);
+        contexts.put(key, new Binding(playerId == null ? GameTools.CONSOLE : playerId, false));
+    }
+
+    /** Registers a session key for a companion bot. It only gets the bot tools and read only game tools. */
+    public void bindBot(String key, UUID botId) {
+        contexts.put(key, new Binding(botId, true));
     }
 
     public void unbind(String key) {
@@ -112,7 +121,7 @@ public final class McpBridge {
                 return;
             }
             String key = ex.getRequestURI().getPath().substring("/mcp/".length());
-            UUID player = contexts.get(key);
+            Binding player = contexts.get(key);
             if (player == null) {
                 send(ex, 404, null);
                 return;
@@ -147,26 +156,34 @@ public final class McpBridge {
                 if (r == null) send(ex, 202, null);
                 else send(ex, 200, r);
             }
+        } catch (IOException e) {
+            ClaudeCompanion.LOG.debug("MCP client went away", e);
         } catch (Exception e) {
             ClaudeCompanion.LOG.warn("MCP request failed", e);
         }
     }
 
-    private JsonObject dispatch(JsonObject req, UUID player) {
+    private JsonObject dispatch(JsonObject req, Binding player) {
         JsonElement id = req.get("id");
         String method = req.has("method") ? req.get("method").getAsString() : "";
         if (id == null || id.isJsonNull()) return null;
         JsonObject params = req.has("params") && req.get("params").isJsonObject() ? req.getAsJsonObject("params") : new JsonObject();
         try {
             JsonObject result = switch (method) {
-                case "initialize" -> initialize(params);
+                case "initialize" -> initialize(params, player.bot());
                 case "ping" -> new JsonObject();
                 case "tools/list" -> {
                     JsonObject o = new JsonObject();
-                    o.add("tools", tools.list());
+                    if (player.bot()) {
+                        JsonArray all = BotTools.list();
+                        all.addAll(tools.list(true));
+                        o.add("tools", all);
+                    } else {
+                        o.add("tools", tools.list(false));
+                    }
                     yield o;
                 }
-                case "tools/call" -> tools.call(player,
+                case "tools/call" -> call(player,
                         params.has("name") ? params.get("name").getAsString() : "",
                         params.has("arguments") && params.get("arguments").isJsonObject() ? params.getAsJsonObject("arguments") : new JsonObject());
                 default -> null;
@@ -182,7 +199,17 @@ public final class McpBridge {
         }
     }
 
-    private JsonObject initialize(JsonObject params) {
+    private JsonObject call(Binding b, String name, JsonObject args) throws Exception {
+        if (!b.bot()) return tools.call(b.id(), name, args, false);
+        JsonObject r;
+        if (BotTools.handles(name)) r = BotTools.call(b.id(), name, args);
+        else if (BotTools.READ_ONLY_GAME_TOOLS.contains(name)) r = tools.call(b.id(), name, args, true);
+        else throw new IllegalArgumentException("Unknown tool " + name);
+        BotTools.decorate(b.id(), r);
+        return r;
+    }
+
+    private JsonObject initialize(JsonObject params, boolean bot) {
         String wanted = params.has("protocolVersion") ? params.get("protocolVersion").getAsString() : PROTOCOLS[1];
         String chosen = PROTOCOLS[1];
         for (String p : PROTOCOLS) if (p.equals(wanted)) chosen = p;
@@ -195,7 +222,9 @@ public final class McpBridge {
         o.addProperty("protocolVersion", chosen);
         o.add("capabilities", caps);
         o.add("serverInfo", info);
-        o.addProperty("instructions", "Tools that act on the live Minecraft world the player is in. They run on the server thread with operator power.");
+        o.addProperty("instructions", bot
+                ? "Your body in the live Minecraft world. You play in survival like a normal player, without commands."
+                : "Tools that act on the live Minecraft world the player is in. They run on the server thread with operator power.");
         return o;
     }
 
