@@ -4,10 +4,20 @@ Talk to [Claude Code](https://code.claude.com/docs/en/overview) from the Minecra
 
 Claude becomes your in game guide and servant. It sees where you are, what you carry and what is around you, it knows the recipes and mods of your pack, and it can run any command with operator power. It also keeps the same persistent memory it has in your normal `claude` sessions, so it remembers you between worlds.
 
+Since 1.2.0 Claude can also **join as a second player** with `/claude spawn`. The companion walks, mines, crafts, smelts, fights and chats with you in survival, without commands, and works on goals by itself, like "get every advancement". You pick its model and reasoning effort in game.
+
 ```
 <you>      @claude where can I find diamonds around here?
   » scanning blocks (diamond_ore)
 [Claude]   Closest diamond ore is 14 blocks below you at 112 -58 -40, dig down next to the lava pool.
+```
+
+```
+<you>      /claude goal get Stone Age, Getting an Upgrade and Acquire Hardware
+[Claude has made the advancement [Stone Age]]
+[Claude has made the advancement [Getting an Upgrade]]
+[Claude has made the advancement [Acquire Hardware]]
+<Claude>   Stone Age, Getting an Upgrade and Acquire Hardware done!
 ```
 
 | Minecraft | Loader | Jar |
@@ -65,6 +75,52 @@ While Claude works you see `Claude is thinking... 5s` above the hotbar, and ever
 
 Claude replies in the language you write in.
 
+## Companion bot
+
+`/claude spawn` adds Claude to the world as a real survival player (a fake player, like the ones Carpet makes, with its own inventory, health, hunger, deaths and advancements). It is a separate Claude conversation from the `@claude` guide, with its own model, effort and memory.
+
+| You type | What happens |
+|---|---|
+| `/claude spawn [name]` | Calls your companion (default name `Claude`). It joins next to you |
+| `/claude despawn` | Sends it away. Inventory, position, notes and memory are kept |
+| `/claude goal <text>` | Gives it a goal it works on by itself, for example `get every advancement` |
+| `/claude goal pause`, `resume`, `clear` | Pauses, continues or removes the goal |
+| `/claude bot model <sonnet, haiku, opus, fable, default>` | Picks its model, saved to the config |
+| `/claude bot effort <low, medium, high, xhigh, max, default>` | Picks its reasoning effort, saved to the config |
+| `/claude bot status` | Where it is, what it is doing, its goal and whether it is thinking |
+| `/claude bot stop` | Stops what it is doing and pauses the goal |
+| `/claude bot follow`, `stay` | Follow you when idle, or wait where it is |
+| `/claude bot new` | Fresh conversation for the bot (its notes and memory stay) |
+
+All of these show up with tab completion.
+
+**Talking.** Just write in the normal chat. When you are the only person online, the companion hears everything you say. With other people online, start with its name or `@bot`. It answers in public chat like any player, in your language. Messages starting with `@claude` still go privately to the guide.
+
+**Playing.** The companion has no commands and no cheats. Everything comes from its own hands: it finds a path (digging through natural blocks and swimming when needed, never through builds), mines with the best tool it has and picks up the drops, crafts at a crafting table (placing one if it carries one), smelts in furnaces, opens chests, places and breaks blocks, uses items, beds, doors and buttons, feeds and breeds animals, and hunts mobs. By reflex it fights monsters that go after it or you, runs from creepers, eats when hungry and puts on better armor. When you sleep it takes a short nap out of the world so the night can be skipped.
+
+**Goals.** With a goal it keeps working without asking, step by step, and checks `get_advancements` for what is still missing. Long actions run in the background while Claude waits, so it does not think while it walks or mines. When it finishes it tells you and stops. There is no turn limit. It only rests when it has nothing to do, while an action runs, or after errors.
+
+**Modpacks.** It reads the registry, recipes and installed mods of your pack, mines modded ores by tag (`#c:ores/tin`) and crafts modded recipes like any other. Machines with their own interfaces may need `use_block` and chests may need you.
+
+**Cost.** Every turn uses your Claude plan like a message in the terminal, and a goal can mean many turns. `sonnet` or `haiku` with `low` or `medium` effort is plenty for playing and is the default (`sonnet`, `low`). `/claude bot stop` or `/claude goal pause` stops it from using more.
+
+**Saved.** The companion is saved per world in `<world>/claudecompanion/bots.json`. It leaves when you leave and comes back next to you when you join again.
+
+The companion's tools:
+
+| Tool | What it does |
+|---|---|
+| `status` | Its health, food, armor, effects, inventory, current action, goal and notes |
+| `chat` | Says something in public chat |
+| `go_to`, `follow`, `stop` | Walks to coordinates, a player or a mob, follows someone, stops |
+| `mine`, `collect_items`, `break_block`, `place_block` | Gets and places blocks, picks up items |
+| `craft`, `smelt` | Crafts (also the planks and sticks a recipe needs), smelts and cooks |
+| `attack`, `eat`, `equip`, `give` | Fights, eats, equips, gives or drops items |
+| `use_item`, `use_block`, `use_entity`, `container` | Right click on air, blocks and entities, chest deposit and withdraw |
+| `wait`, `set_goal`, `finish_goal`, `set_notes` | Waits for news, manages its goal and its own notes |
+
+It can also read the world with `get_inventory`, `scan_area`, `get_nearby_entities`, `get_block`, `search_registry`, `get_recipes`, `list_mods`, `get_world_info` and `get_advancements`.
+
 ## What Claude can do in your world
 
 The mod gives Claude these tools:
@@ -81,12 +137,15 @@ The mod gives Claude these tools:
 | `get_recipes` | Recipes loaded in this world, to make an item or that use an item |
 | `list_mods` | Installed mods and versions |
 | `get_world_info` | Seed, difficulty, day, game rules, online players, dimensions, loader |
+| `get_advancements` | Advancement progress of you or another player, with what is still missing |
 
 Outside the game, with the default settings, Claude can also read files, edit its own memory folder and search the web. It cannot run shell commands or edit other files.
 
 ## Memory
 
 Claude runs in your home folder by default, so it loads the same `CLAUDE.md` and auto memory as running `claude` in a terminal there. Things you tell it in game ("I prefer to learn the pack, do not give me items") get saved and are remembered next time, in any world. Change `workingDir` to give the game its own separate memory.
+
+The companion bot runs in `<game folder>/claudecompanion/bot` by default, so it has its own memory and does not mix its play notes with yours. Change `botWorkingDir` to move it.
 
 ## Config
 
@@ -105,12 +164,28 @@ Claude runs in your home folder by default, so it loads the same `CLAUDE.md` and
 | `allowedPlayers` | empty | Extra player names or UUIDs allowed to use Claude |
 | `allowWeb` | `true` | Allow WebSearch and WebFetch |
 | `fullPcAccess` | `false` | **Danger**, see below |
+| `botName` | `Claude` | Default companion name |
+| `botModel` | `sonnet` | Companion model, also `/claude bot model` |
+| `botEffort` | `low` | Companion reasoning effort, also `/claude bot effort` |
+| `botWorkingDir` | empty | Folder the companion runs in, decides its memory |
+| `botAllowWeb` | `true` | Companion may use WebSearch and WebFetch |
+| `botTurnTimeoutSeconds` | `900` | One companion turn is cancelled after this long |
+| `botExtraInstructions` | empty | Extra instructions for the companion, for example a personality |
+| `botDefend` | `true` | Fight monsters that attack it or you, run from creepers |
+| `botDigForPaths` | `true` | Dig through natural blocks on the way. Builds are never dug |
+| `botMaxPathNodes` | `40000` | Path search limit per leg |
+| `botSprint` | `true` | Sprint on long straight paths |
+| `botTeleportToOwner` | `true` | While following, teleport to you when far away or in another dimension, like a tamed wolf |
+| `botTeleportDistance` | `48` | Distance that triggers that teleport |
+| `botFollowDistance` | `3` | How close it stays when following |
 
 ## Security
 
 **Who can use it.** The singleplayer world owner (also when the world is opened to LAN), the server console, and players listed in `allowedPlayers`. Everyone else gets "You are not allowed to talk to Claude in this world." On a dedicated server nobody can use it until you list them.
 
 **What allowed players get.** Operator power over the world through Claude. Only list people you would give `/op`.
+
+**The companion bot** plays in survival and has no command tool at all, so it cannot give items or change the world beyond what a normal player can do. Outside the game it can only edit its own memory folder and use the web. Only you and players in `allowedPlayers` can command it.
 
 **The bridge.** The mod listens only on `127.0.0.1` on a random port, protected by a random token that changes every time the world starts. Nothing is exposed to your network.
 
@@ -128,6 +203,7 @@ Minecraft chat ──► mod ──► claude -p (your Claude Code, your memory)
 2. Your message (plus a short line with your position, health and held item) goes to `claude -p --output-format stream-json`, with that MCP server attached and the permission rules above.
 3. Claude's answers and actions are streamed back into your chat as they happen.
 4. Tool calls run on the server thread, so they never touch the world from another thread.
+5. The companion is a vanilla `ServerPlayer` on a connection with no client behind it. The mod moves it every tick with the same inputs a client would send (walk, jump, look, click), so physics, damage, hunger and advancements follow the normal rules. Its own `claude -p` conversation gets a bot only set of MCP tools.
 
 ## Troubleshooting
 
@@ -138,6 +214,8 @@ Minecraft chat ──► mod ──► claude -p (your Claude Code, your memory)
 | Nothing happens for a long time | `/claude status` shows if it is still working, `/claude stop` cancels |
 | `You are not allowed` on a server | Add your name to `allowedPlayers` |
 | Claude answers in the wrong style | Tell it in game, it saves the preference to memory |
+| The companion does not answer | With other people online, start with its name or `@bot`. `/claude bot status` shows if it is thinking |
+| The companion keeps working when you want it to rest | `/claude bot stop` or `/claude goal pause` |
 
 ## Building
 
@@ -152,15 +230,29 @@ Every Minecraft version and loader is its own small Gradle project. They all com
 | Folder | What |
 |---|---|
 | `common/` | Code shared by every version and loader (chat, sessions, MCP bridge, prompt, config) |
-| `1.20.1/common/` | Game tools for 1.20.1 |
+| `common/.../bot/` | Companion bot: brain, actions, path finding, session, tools |
+| `1.20.1/common/` | Game tools and bot glue (fake connection, crafting, food, advancements) for 1.20.1 |
 | `1.20.1/forge/` | Forge entry point, also used by NeoForge 1.20.1, ForgeGradle 6 |
 | `1.20.1/fabric/` | Fabric entry point, also used by Quilt, Fabric Loom 1.19 |
-| `1.21.1/common/` | Game tools for 1.21.1 (data components, holders, recipe holders) |
+| `1.21.1/common/` | Game tools and bot glue for 1.21.1 (data components, holders, recipe holders) |
 | `1.21.1/forge/` | Forge entry point, ForgeGradle 7 |
 | `1.21.1/neoforge/` | NeoForge entry point, ModDevGradle 2 |
 | `1.21.1/fabric/` | Fabric entry point, also used by Quilt, Fabric Loom 1.19 |
 
 ## Tested
+
+Version 1.2.0 was started on a real dedicated server for each loader below. A test client joined, spawned the companion, asked it in chat for logs and a crafting table, which it gathered and crafted, the guide answered `@claude` privately, and the companion died, respawned, left with its owner and came back.
+
+| Minecraft | Loader |
+|---|---|
+| 1.21.1 | Fabric Loader 0.20.1 with Fabric API 0.116.18 (also a goal of three advancements done alone in two minutes, mid action chat replies, fights, rename, despawn and server restarts) |
+| 1.21.1 | NeoForge 21.1.267 |
+| 1.21.1 | Forge 52.1.20 |
+| 1.20.1 | Forge 47.4.28 |
+| 1.20.1 | NeoForge 47.1.106 (Forge jar) |
+| 1.20.1 | Fabric Loader 0.20.1 with Fabric API 0.92.12 |
+
+Quilt uses the Fabric jars and was not retested for 1.2.0. The night nap was not tested with a real client in bed.
 
 Version 1.1.0 was started on a real dedicated server for each loader, and a test client joined, chatted and had Claude use its tools.
 

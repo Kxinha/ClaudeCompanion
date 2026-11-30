@@ -1,0 +1,511 @@
+package com.kxinha.claudecompanion.bot;
+
+import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.ArmorItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+
+/** MCP tools only the companion bot gets. They act through its body like a player would. */
+public final class BotTools {
+    private BotTools() {}
+
+    private static final int BLOCK_SECONDS = 45;
+
+    public static final Set<String> READ_ONLY_GAME_TOOLS = Set.of("get_inventory", "scan_area", "get_nearby_entities", "get_block",
+            "search_registry", "get_recipes", "list_mods", "get_world_info", "get_advancements");
+
+    public static JsonArray list() {
+        JsonArray a = new JsonArray();
+        a.add(tool("status", "Your full state: position, health, food, armor, effects, current action, goal, notes, owner position.", props()));
+        a.add(tool("chat", "Say something in public chat as yourself. Keep it short.",
+                props("text", "string", "What to say."), "text"));
+        a.add(tool("go_to", "Walk (digging and swimming if needed) to coordinates, to a player, or to the nearest entity of a type.",
+                props("x", "number", "X", "y", "number", "Y", "z", "number", "Z",
+                        "player", "string", "Player name to walk to instead of coordinates.",
+                        "entity", "string", "Entity type or name to walk to, for example cow or minecraft:villager.",
+                        "range", "number", "How close is close enough, default 1.5 (2.5 for players and entities).")));
+        a.add(tool("follow", "Follow a player (default your owner) and keep following when idle. Also stops the current action.",
+                props("player", "string", "Player name, default your owner.")));
+        a.add(tool("stop", "Stop the current action. stay true also stops following, so you wait where you are.",
+                props("stay", "boolean", "Stay in place afterwards instead of following.")));
+        a.add(tool("mine", "Find and mine blocks in loaded chunks, then pick up the drops. Selects the best tool by itself.",
+                props("block", "string", "Block id, name, or #tag, for example oak_log, #minecraft:logs, iron_ore, #c:ores/iron, stone.",
+                        "count", "integer", "How many blocks, default 1, max 256.",
+                        "radius", "integer", "Search radius, default 48, max 96.",
+                        "force", "boolean", "Mine even without the right tool (no drops for ores and stone)."), "block"));
+        a.add(tool("collect_items", "Pick up dropped items nearby.",
+                props("item", "string", "Only items matching this id or name. Empty means all.",
+                        "radius", "integer", "Default 16, max 32.")));
+        a.add(tool("craft", "Craft an item from your inventory. Uses or places a crafting table when the recipe needs a 3x3 grid.",
+                props("item", "string", "Exact item id, for example minecraft:stone_pickaxe or create:andesite_alloy.",
+                        "count", "integer", "How many items to make, default 1."), "item"));
+        a.add(tool("smelt", "Smelt or cook items in a nearby furnace, smoker or blast furnace (or one you carry), adding fuel, and collect the output.",
+                props("item", "string", "Item to smelt, for example raw_iron or beef.",
+                        "count", "integer", "How many, default all you carry, max 64.",
+                        "fuel", "string", "Fuel to use, default the best fuel you carry.",
+                        "collect_only", "boolean", "Only collect finished output from nearby furnaces.")));
+        a.add(tool("place_block", "Place a block from your inventory, at coordinates or next to you.",
+                props("item", "string", "Block item to place.", "x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z"), "item"));
+        a.add(tool("break_block", "Break the block at coordinates (walks there first).",
+                props("x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z"), "x", "y", "z"));
+        a.add(tool("attack", "Hunt and kill mobs: walks to them and attacks with your best weapon. Never attacks players or tamed pets.",
+                props("target", "string", "Entity type or name, or hostile for any monster.",
+                        "count", "integer", "How many to kill, default 1."), "target"));
+        a.add(tool("eat", "Eat food from your inventory now. You also eat by yourself when hungry.",
+                props("item", "string", "Food to eat, default the best one.")));
+        a.add(tool("equip", "Hold an item in your main hand or offhand, or wear armor.",
+                props("item", "string", "Item to equip.", "slot", "string", "hand (default), offhand or armor."), "item"));
+        a.add(tool("give", "Throw items to a player, or drop them on the ground when no player is given.",
+                props("item", "string", "Item id or name.", "count", "integer", "How many, default all.",
+                        "player", "string", "Player to give to. Empty drops at your feet."), "item"));
+        a.add(tool("use_item", "Right click with an item in the air: throw, drink, shoot a bow, use a bucket or ender eye, and so on.",
+                props("item", "string", "Item to use, default the held item.",
+                        "x", "number", "Optional X to look at.", "y", "number", "Optional Y to look at.", "z", "number", "Optional Z to look at.",
+                        "entity", "string", "Optional entity to aim at.")));
+        a.add(tool("use_block", "Right click a block: open doors, press buttons, pull levers, sleep in a bed, plant seeds, till with a hoe, fill a bucket, light a portal, trade tables and so on.",
+                props("x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z",
+                        "item", "string", "Item to hold while clicking, default the held item."), "x", "y", "z"));
+        a.add(tool("use_entity", "Right click an entity nearby: breed or feed animals, shear sheep, milk cows, mount, name tag, and so on.",
+                props("target", "string", "Entity type or name.", "item", "string", "Item to hold, for example wheat or shears."), "target"));
+        a.add(tool("container", "Open a chest, barrel, shulker box or other container and list, deposit or withdraw items.",
+                props("x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z",
+                        "action", "string", "list (default), deposit or withdraw.",
+                        "item", "string", "Item filter for deposit or withdraw. Empty means everything.",
+                        "count", "integer", "How many items, default all."), "x", "y", "z"));
+        a.add(tool("wait", "Wait for the current action to finish, for news, or just for time to pass. Returns early on chat messages.",
+                props("seconds", "integer", "1 to 120, default 30.")));
+        a.add(tool("set_goal", "Set or change your own long term goal. It stays active across turns until finished.",
+                props("goal", "string", "The goal."), "goal"));
+        a.add(tool("finish_goal", "Mark the current goal as done (or impossible) and stop working on it.",
+                props("summary", "string", "Short summary of how it went.")));
+        a.add(tool("set_notes", "Replace your notes. They are shown to you at the start of every turn. Keep them short (base location, progress, plans).",
+                props("notes", "string", "The new notes, at most 2000 characters."), "notes"));
+        return a;
+    }
+
+    public static boolean handles(String name) {
+        return switch (name) {
+            case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
+                    "attack", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
+                    "finish_goal", "set_notes" -> true;
+            default -> false;
+        };
+    }
+
+    /** Adds new chat messages and events to a tool result. */
+    public static void decorate(UUID botId, JsonObject result) {
+        Bot b = bot(botId);
+        if (b == null || result == null || !result.has("content")) return;
+        String news = b.session.drainNews();
+        if (news.isEmpty()) return;
+        JsonArray content = result.getAsJsonArray("content");
+        if (!content.isEmpty() && content.get(0).isJsonObject()) {
+            JsonObject c = content.get(0).getAsJsonObject();
+            c.addProperty("text", c.get("text").getAsString() + news);
+        }
+    }
+
+    private static Bot bot(UUID id) {
+        BotManager m = BotManager.get();
+        return m == null ? null : m.byPlayer(id);
+    }
+
+    public static JsonObject call(UUID botId, String name, JsonObject a) {
+        Bot b = bot(botId);
+        if (b == null) return text("You are not in the world right now.", true);
+        try {
+            return switch (name) {
+                case "wait" -> waitFor(b, clamp(integer(a, "seconds", 30), 1, 120));
+                case "chat" -> {
+                    String t = str(a, "text", "").trim();
+                    if (t.isEmpty()) yield text("text is empty", true);
+                    b.session.spoke = true;
+                    b.say(t);
+                    yield text("Said it.", false);
+                }
+                default -> {
+                    Object r = onServer(b, () -> start(b, name, a));
+                    if (r instanceof Action act) {
+                        if (act.endless()) yield text("Started " + act.kind + ".", false);
+                        yield await(b, act, BLOCK_SECONDS);
+                    }
+                    if (r instanceof Err e) yield text(e.msg, true);
+                    yield text(String.valueOf(r), false);
+                }
+            };
+        } catch (TimeoutException e) {
+            return text("The server did not answer in time (paused or lagging).", true);
+        } catch (Exception e) {
+            Throwable c = e.getCause() != null ? e.getCause() : e;
+            return text("Error: " + c, true);
+        }
+    }
+
+    private record Err(String msg) {}
+
+    private static Object onServer(Bot b, java.util.function.Supplier<Object> c) throws Exception {
+        return b.server.submit(c).get(10, TimeUnit.SECONDS);
+    }
+
+    private static JsonObject await(Bot b, Action a, int seconds) throws InterruptedException {
+        a.awaited = true;
+        long end = System.currentTimeMillis() + seconds * 1000L;
+        boolean chat = false;
+        try {
+            while (!a.done() && System.currentTimeMillis() < end) {
+                if (b.session.hasUrgent()) {
+                    chat = true;
+                    break;
+                }
+                Thread.sleep(100);
+            }
+        } finally {
+            a.awaited = false;
+        }
+        if (a.done()) {
+            if (a.reported.compareAndSet(false, true)) return text((a.failed ? "Failed: " : "Done: ") + a.result(), false);
+            return text("It ended, see the events.", false);
+        }
+        return text("Still working: " + a.describe() + "." + (chat ? " Stopped waiting because news arrived." : "")
+                + " It keeps going in the background and you get an event when it ends."
+                + " Call wait to keep waiting, or start another action to replace it.", false);
+    }
+
+    private static JsonObject waitFor(Bot b, int seconds) throws InterruptedException {
+        Action a = b.action;
+        if (a != null && !a.done()) return await(b, a, seconds);
+        long end = System.currentTimeMillis() + seconds * 1000L;
+        while (System.currentTimeMillis() < end && !b.session.hasUrgent()) Thread.sleep(100);
+        return text("Waited " + Math.max(0, seconds - (end - System.currentTimeMillis()) / 1000) + "s.", false);
+    }
+
+    /** Runs on the server thread. Returns an Action to wait for, an Err, or a plain result. */
+    private static Object start(Bot b, String name, JsonObject a) {
+        ServerPlayer p = b.player();
+        if (p == null) return new Err("You are not in the world right now.");
+        if (!p.isAlive()) return new Err("You are dead, wait a moment to respawn.");
+        BotManager.Record rec = b.rec;
+        switch (name) {
+            case "status" -> {
+                return status(b, p);
+            }
+            case "stop" -> {
+                b.stopCurrent(p, "stopped");
+                if (bool(a, "stay", false)) {
+                    b.setFollow(false);
+                    return "Stopped. Staying here.";
+                }
+                return "Stopped." + (rec.follow ? " Following " + rec.ownerName + " when idle." : "");
+            }
+            case "follow" -> {
+                String who = str(a, "player", "");
+                if (who.isEmpty() || who.equalsIgnoreCase(rec.ownerName)) {
+                    b.stopCurrent(p, "following");
+                    b.setFollow(true);
+                    return "Following " + rec.ownerName + ".";
+                }
+                ServerPlayer t = b.server.getPlayerList().getPlayerByName(who);
+                if (t == null) return new Err(who + " is not online.");
+                Action f = new Actions.Follow(t.getUUID(), com.kxinha.claudecompanion.Config.botFollowDistance);
+                b.start(f);
+                return f;
+            }
+            case "set_goal" -> {
+                String g = str(a, "goal", "").trim();
+                if (g.isEmpty()) return new Err("goal is empty");
+                rec.goal = g.length() > 1000 ? g.substring(0, 1000) : g;
+                rec.goalActive = true;
+                b.manager.save();
+                return "Goal set.";
+            }
+            case "finish_goal" -> {
+                rec.goalActive = false;
+                String s = str(a, "summary", "");
+                if (!s.isBlank()) rec.notes = (rec.notes.isBlank() ? "" : rec.notes + " ") + "Finished goal: " + s;
+                if (rec.notes.length() > 2000) rec.notes = rec.notes.substring(rec.notes.length() - 2000);
+                b.manager.save();
+                return "Goal finished. You stay with " + rec.ownerName + " until you get a new one.";
+            }
+            case "set_notes" -> {
+                String n = str(a, "notes", "").trim();
+                rec.notes = n.length() > 2000 ? n.substring(0, 2000) : n;
+                b.manager.save();
+                return "Notes saved.";
+            }
+            case "equip" -> {
+                return equip(p, str(a, "item", ""), str(a, "slot", "hand").toLowerCase(Locale.ROOT));
+            }
+            default -> {
+                Object o = makeAction(b, p, name, a);
+                if (o instanceof Action act) b.start(act);
+                return o;
+            }
+        }
+    }
+
+    private static Object makeAction(Bot b, ServerPlayer p, String name, JsonObject a) {
+        switch (name) {
+            case "go_to" -> {
+                String who = str(a, "player", "");
+                String ent = str(a, "entity", "");
+                if (!who.isEmpty()) {
+                    ServerPlayer t = b.server.getPlayerList().getPlayerByName(who);
+                    if (t == null) return new Err(who + " is not online.");
+                    if (t.level() != p.level()) return new Err(who + " is in another dimension (" + t.serverLevel().dimension().location() + ").");
+                    return new Actions.GoTo(null, t.getUUID(), dbl(a, "range", 2.5));
+                }
+                if (!ent.isEmpty()) {
+                    Predicate<Entity> f = Actions.entityFilter(ent);
+                    Entity best = null;
+                    for (Entity e : p.serverLevel().getEntities(p, p.getBoundingBox().inflate(64), e -> e.isAlive() && f.test(e))) {
+                        if (best == null || e.distanceTo(p) < best.distanceTo(p)) best = e;
+                    }
+                    if (best == null) return new Err("No " + ent + " within 64 blocks.");
+                    return new Actions.GoTo(null, best.getUUID(), dbl(a, "range", 2.5));
+                }
+                if (!a.has("x") || !a.has("z")) return new Err("Give x, y, z, or player, or entity.");
+                double y = a.has("y") ? dbl(a, "y", p.getY()) : p.getY();
+                return new Actions.GoTo(new Vec3(dbl(a, "x", 0), y, dbl(a, "z", 0)), null, Math.max(0.5, dbl(a, "range", 1.5)));
+            }
+            case "mine" -> {
+                String q = str(a, "block", "");
+                Predicate<BlockState> f = Inv.blockFilter(q);
+                if (f == null) return new Err("Unknown block " + q + ". Check the id with search_registry.");
+                return new Actions.Mine(f, q, clamp(integer(a, "count", 1), 1, 256), clamp(integer(a, "radius", 48), 4, 96), bool(a, "force", false));
+            }
+            case "collect_items" -> {
+                String q = str(a, "item", "");
+                return new Actions.Collect(q.isEmpty() ? s -> true : Inv.itemFilter(q), clamp(integer(a, "radius", 16), 2, 32));
+            }
+            case "craft" -> {
+                String q = str(a, "item", "");
+                Item it = Inv.exactItem(q);
+                if (it == null) return new Err("Unknown item " + q + ". Use the exact id from search_registry or get_recipes.");
+                return new Actions.Craft(it, clamp(integer(a, "count", 1), 1, 576));
+            }
+            case "smelt" -> {
+                String fuelQ = str(a, "fuel", "");
+                Predicate<ItemStack> fuel = fuelQ.isEmpty() ? null : Inv.itemFilter(fuelQ);
+                if (bool(a, "collect_only", false)) return new Actions.Smelt(s -> false, "output", 0, fuel);
+                String q = str(a, "item", "");
+                if (q.isEmpty()) return new Err("Say which item to smelt, or collect_only true.");
+                Predicate<ItemStack> in = Inv.itemFilter(q);
+                int have = Inv.count(p, in);
+                if (have == 0) return new Err("You have no " + q + ".");
+                return new Actions.Smelt(in, q, clamp(integer(a, "count", have), 1, Math.min(64, have)), fuel);
+            }
+            case "place_block" -> {
+                String q = str(a, "item", "");
+                Predicate<ItemStack> f = Inv.itemFilter(q);
+                if (Inv.find(p, f) < 0) return new Err("You have no " + q + ".");
+                BlockPos pos;
+                if (a.has("x") && a.has("y") && a.has("z")) {
+                    pos = new BlockPos(integer(a, "x", 0), integer(a, "y", 0), integer(a, "z", 0));
+                } else {
+                    pos = Actions.freeSpot(p);
+                    if (pos == null) return new Err("No free spot next to you, give coordinates.");
+                }
+                return new Actions.Place(f, q, pos);
+            }
+            case "break_block" -> {
+                return new Actions.BreakAt(new BlockPos(integer(a, "x", 0), integer(a, "y", 0), integer(a, "z", 0)));
+            }
+            case "attack" -> {
+                String q = str(a, "target", "hostile");
+                return new Actions.Attack(Actions.entityFilter(q), q, clamp(integer(a, "count", 1), 1, 64), null);
+            }
+            case "eat" -> {
+                String q = str(a, "item", "");
+                return new Actions.Eat(q.isEmpty() ? null : Inv.itemFilter(q));
+            }
+            case "give" -> {
+                String q = str(a, "item", "");
+                Predicate<ItemStack> f = Inv.itemFilter(q);
+                String who = str(a, "player", "");
+                UUID to = null;
+                if (!who.isEmpty()) {
+                    ServerPlayer t = b.server.getPlayerList().getPlayerByName(who);
+                    if (t == null) return new Err(who + " is not online.");
+                    to = t.getUUID();
+                }
+                return new Actions.Give(f, q, clamp(integer(a, "count", 100000), 1, 100000), to);
+            }
+            case "use_item" -> {
+                String q = str(a, "item", "");
+                Vec3 look = a.has("x") && a.has("y") && a.has("z") ? new Vec3(dbl(a, "x", 0), dbl(a, "y", 0), dbl(a, "z", 0)) : null;
+                UUID ent = null;
+                String e = str(a, "entity", "");
+                if (!e.isEmpty()) {
+                    Predicate<Entity> f = Actions.entityFilter(e);
+                    Entity best = null;
+                    for (Entity x : p.serverLevel().getEntities(p, p.getBoundingBox().inflate(32), x -> x.isAlive() && f.test(x))) {
+                        if (best == null || x.distanceTo(p) < best.distanceTo(p)) best = x;
+                    }
+                    if (best == null) return new Err("No " + e + " within 32 blocks.");
+                    ent = best.getUUID();
+                }
+                return new Actions.UseItem(q.isEmpty() ? null : Inv.itemFilter(q), look, ent);
+            }
+            case "use_block" -> {
+                String q = str(a, "item", "");
+                return new Actions.UseBlock(new BlockPos(integer(a, "x", 0), integer(a, "y", 0), integer(a, "z", 0)), q.isEmpty() ? null : Inv.itemFilter(q));
+            }
+            case "use_entity" -> {
+                String q = str(a, "item", "");
+                String t = str(a, "target", "");
+                return new Actions.UseEntity(Actions.entityFilter(t), t, q.isEmpty() ? null : Inv.itemFilter(q));
+            }
+            case "container" -> {
+                String op = str(a, "action", "list").toLowerCase(Locale.ROOT);
+                if (!Set.of("list", "deposit", "withdraw").contains(op)) return new Err("action must be list, deposit or withdraw.");
+                String q = str(a, "item", "");
+                return new Actions.ContainerOp(new BlockPos(integer(a, "x", 0), integer(a, "y", 0), integer(a, "z", 0)), op,
+                        q.isEmpty() ? s -> true : Inv.itemFilter(q), clamp(integer(a, "count", 100000), 1, 100000));
+            }
+            default -> {
+                return new Err("Unknown tool " + name);
+            }
+        }
+    }
+
+    private static Object equip(ServerPlayer p, String q, String slot) {
+        Predicate<ItemStack> f = Inv.itemFilter(q);
+        int i = Inv.find(p, f);
+        if (i < 0) return new Err("You have no " + q + ".");
+        ItemStack s = p.getInventory().getItem(i);
+        switch (slot) {
+            case "offhand" -> {
+                ItemStack off = p.getItemBySlot(EquipmentSlot.OFFHAND).copy();
+                p.setItemSlot(EquipmentSlot.OFFHAND, s.copy());
+                p.getInventory().setItem(i, off);
+                return "Holding " + Inv.id(s.getItem()) + " in the offhand.";
+            }
+            case "armor", "head", "chest", "legs", "feet" -> {
+                if (!(s.getItem() instanceof ArmorItem ai)) return new Err(Inv.id(s.getItem()) + " is not armor.");
+                EquipmentSlot es = ai.getEquipmentSlot();
+                ItemStack worn = p.getItemBySlot(es).copy();
+                p.setItemSlot(es, s.copy());
+                p.getInventory().setItem(i, worn);
+                return "Wearing " + Inv.id(s.getItem()) + ".";
+            }
+            default -> {
+                Inv.select(p, i);
+                return "Holding " + Inv.id(p.getMainHandItem().getItem()) + ".";
+            }
+        }
+    }
+
+    private static JsonObject status(Bot b, ServerPlayer p) {
+        JsonObject o = new JsonObject();
+        o.addProperty("summary", b.statusLine());
+        JsonObject armor = new JsonObject();
+        for (EquipmentSlot s : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.OFFHAND}) {
+            ItemStack st = p.getItemBySlot(s);
+            armor.addProperty(s.getName(), st.isEmpty() ? "empty" : Inv.id(st.getItem()));
+        }
+        o.add("equipment", armor);
+        JsonArray eff = new JsonArray();
+        for (MobEffectInstance e : p.getActiveEffects()) eff.add(e.getDescriptionId().replace("effect.", "") + " " + (e.getAmplifier() + 1) + " " + e.getDuration() / 20 + "s");
+        o.add("effects", eff);
+        JsonObject inv = new JsonObject();
+        Inv.summary(p).forEach((k, v) -> inv.addProperty(k.replace("minecraft:", ""), v));
+        o.add("inventory", inv);
+        o.addProperty("air", p.getAirSupply() + "/" + p.getMaxAirSupply());
+        o.addProperty("on_fire", p.isOnFire());
+        o.addProperty("in_water", p.isInWater());
+        o.addProperty("light", p.serverLevel().getMaxLocalRawBrightness(p.blockPosition()));
+        o.addProperty("biome", p.serverLevel().getBiome(p.blockPosition()).unwrapKey().map(k -> k.location().toString()).orElse("?"));
+        BlockPos spawn = p.getRespawnPosition();
+        o.addProperty("spawn_point", spawn == null ? "world spawn" : Actions.fmt(spawn) + " in " + p.getRespawnDimension().location());
+        o.addProperty("goal", b.rec.goal.isBlank() ? "none" : b.rec.goal + (b.rec.goalActive ? "" : " (paused)"));
+        o.addProperty("notes", b.rec.notes);
+        if (!b.lastDeath.isEmpty()) o.addProperty("last_death", b.lastDeath);
+        return o;
+    }
+
+    // JSON helpers
+
+    private static JsonObject text(String t, boolean error) {
+        JsonObject c = new JsonObject();
+        c.addProperty("type", "text");
+        c.addProperty("text", t);
+        JsonArray arr = new JsonArray();
+        arr.add(c);
+        JsonObject out = new JsonObject();
+        out.add("content", arr);
+        out.addProperty("isError", error);
+        return out;
+    }
+
+    private static JsonObject tool(String name, String desc, JsonObject properties, String... required) {
+        JsonObject schema = new JsonObject();
+        schema.addProperty("type", "object");
+        schema.add("properties", properties);
+        if (required.length > 0) {
+            JsonArray req = new JsonArray();
+            for (String r : required) req.add(r);
+            schema.add("required", req);
+        }
+        JsonObject t = new JsonObject();
+        t.addProperty("name", name);
+        t.addProperty("description", desc);
+        t.add("inputSchema", schema);
+        return t;
+    }
+
+    /** props("name", "type", "description", ...) */
+    private static JsonObject props(String... triples) {
+        JsonObject p = new JsonObject();
+        for (int i = 0; i + 2 < triples.length; i += 3) {
+            JsonObject o = new JsonObject();
+            o.addProperty("type", triples[i + 1]);
+            o.addProperty("description", triples[i + 2]);
+            p.add(triples[i], o);
+        }
+        return p;
+    }
+
+    private static String str(JsonObject a, String k, String d) {
+        return a.has(k) && a.get(k).isJsonPrimitive() ? a.get(k).getAsString() : d;
+    }
+
+    private static int integer(JsonObject a, String k, int d) {
+        try {
+            return a.has(k) && a.get(k).isJsonPrimitive() ? (int) Math.floor(a.get(k).getAsDouble()) : d;
+        } catch (NumberFormatException e) {
+            return d;
+        }
+    }
+
+    private static double dbl(JsonObject a, String k, double d) {
+        try {
+            return a.has(k) && a.get(k).isJsonPrimitive() ? a.get(k).getAsDouble() : d;
+        } catch (NumberFormatException e) {
+            return d;
+        }
+    }
+
+    private static boolean bool(JsonObject a, String k, boolean d) {
+        return a.has(k) && a.get(k).isJsonPrimitive() ? a.get(k).getAsBoolean() : d;
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+}

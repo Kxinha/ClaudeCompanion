@@ -1,0 +1,271 @@
+package com.kxinha.claudecompanion.bot;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.state.BlockState;
+
+/**
+ * Incremental A* over block positions where the bot's feet can be. Runs a budget of nodes per server tick.
+ * Moves: walk, diagonal, step up, drop down, swim, climb ladders, and when allowed dig through natural terrain
+ * (sideways, stairs up and down, straight down).
+ */
+final class PathSearch {
+    static final byte WALK = 0, UP = 1, DOWN = 2, SWIM = 3, CLIMB = 4, DIG_DOWN = 5;
+
+    interface Goal {
+        boolean reached(int x, int y, int z);
+
+        double h(int x, int y, int z);
+    }
+
+    record Step(int x, int y, int z, byte move) {
+        BlockPos pos() {
+            return new BlockPos(x, y, z);
+        }
+    }
+
+    record Result(List<Step> steps, boolean partial, String error) {
+        boolean ok() {
+            return error == null;
+        }
+    }
+
+    private static final class N {
+        final int x, y, z;
+        double g, f, h;
+        N parent;
+        byte move;
+        boolean closed;
+
+        N(int x, int y, int z) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+        }
+    }
+
+    private static final int[][] DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    private static final double WEIGHT = 1.3;
+
+    private final World w;
+    private final ServerPlayer p;
+    private final Goal goal;
+    private final boolean dig;
+    private final int maxNodes;
+    private final Map<Long, N> nodes = new HashMap<>();
+    private final PriorityQueue<N> open = new PriorityQueue<>((a, b) -> Double.compare(a.f, b.f));
+    private final Map<BlockState, Double> digCost = new IdentityHashMap<>();
+    private final N start;
+    private N best;
+    private int expanded;
+
+    PathSearch(World w, ServerPlayer p, BlockPos from, Goal goal, boolean dig, int maxNodes) {
+        this.w = w;
+        this.p = p;
+        this.goal = goal;
+        this.dig = dig;
+        this.maxNodes = maxNodes;
+        start = node(from.getX(), from.getY(), from.getZ());
+        start.g = 0;
+        start.h = goal.h(start.x, start.y, start.z);
+        start.f = start.h * WEIGHT;
+        best = start;
+        open.add(start);
+    }
+
+    private static long key(int x, int y, int z) {
+        return BlockPos.asLong(x, y, z);
+    }
+
+    private N node(int x, int y, int z) {
+        return nodes.computeIfAbsent(key(x, y, z), k -> new N(x, y, z));
+    }
+
+    /** Runs up to budget expansions. Null while still searching. */
+    Result step(int budget) {
+        for (int i = 0; i < budget; i++) {
+            N c = open.poll();
+            if (c == null) return finish("no path");
+            if (c.closed) continue;
+            c.closed = true;
+            if (goal.reached(c.x, c.y, c.z)) return build(c, false);
+            if (c.h < best.h) best = c;
+            if (++expanded >= maxNodes) return finish("too far or blocked");
+            expand(c);
+        }
+        return null;
+    }
+
+    private Result finish(String why) {
+        if (best != start && best.h < start.h - 2) return build(best, true);
+        return new Result(List.of(), false, why);
+    }
+
+    private Result build(N end, boolean partial) {
+        List<Step> out = new ArrayList<>();
+        for (N n = end; n != null && n != start; n = n.parent) out.add(new Step(n.x, n.y, n.z, n.move));
+        java.util.Collections.reverse(out);
+        return new Result(out, partial, null);
+    }
+
+    private void offer(N from, int x, int y, int z, double cost, byte move) {
+        N n = node(x, y, z);
+        if (n.closed) return;
+        double g = from.g + cost;
+        if (n.parent != null && g >= n.g) return;
+        if (n == start) return;
+        n.g = g;
+        n.h = goal.h(x, y, z);
+        n.f = g + n.h * WEIGHT;
+        n.parent = from;
+        n.move = move;
+        open.add(n);
+    }
+
+    /** Extra cost of getting the body into this cell, digging if needed. Negative when impossible. */
+    private double clear(int x, int y, int z, boolean top) {
+        if (w.passable(x, y, z)) return 0;
+        if (!dig || !w.diggable(x, y, z, false)) return -1;
+        if (top && w.fallingAbove(x, y, z)) return -1;
+        BlockState s = w.state(x, y, z);
+        Double c = digCost.get(s);
+        if (c == null) {
+            int t = Inv.breakTicks(p, s, s.getDestroySpeed(w.level, new BlockPos(x, y, z)));
+            c = t > 300 ? -1.0 : 1.0 + t / 4.0;
+            digCost.put(s, c);
+        }
+        return c;
+    }
+
+    private double feetClear(int x, int y, int z) {
+        return w.feetOk(x, y, z) ? 0 : clear(x, y, z, false);
+    }
+
+    private double danger(int x, int y, int z) {
+        double d = 0;
+        for (int[] dir : DIRS) {
+            if (dir[0] != 0 && dir[1] != 0) continue;
+            var s = w.state(x + dir[0], y, z + dir[1]);
+            var b = w.state(x + dir[0], y - 1, z + dir[1]);
+            if ((s != null && World.dangerous(s)) || (b != null && World.isLava(b))) d += 6;
+        }
+        return d;
+    }
+
+    private void expand(N c) {
+        int x = c.x, y = c.y, z = c.z;
+        boolean inWater = w.water(x, y, z);
+        double waterMul = inWater ? 2.0 : 1.0;
+
+        for (int[] d : DIRS) {
+            int nx = x + d[0], nz = z + d[1];
+            boolean diag = d[0] != 0 && d[1] != 0;
+            if (diag) {
+                if (w.passable(x + d[0], y, z) && w.passable(x + d[0], y + 1, z)
+                        && w.passable(x, y, z + d[1]) && w.passable(x, y + 1, z + d[1])
+                        && w.standable(nx, y, nz)) {
+                    offer(c, nx, y, nz, 1.414 * waterMul + danger(nx, y, nz), inWater ? SWIM : WALK);
+                }
+                continue;
+            }
+
+            // Same level
+            if (w.standable(nx, y, nz)) {
+                offer(c, nx, y, nz, waterMul + danger(nx, y, nz), w.water(nx, y, nz) ? SWIM : WALK);
+            } else if (dig && w.floor(nx, y - 1, nz)) {
+                double a = feetClear(nx, y, nz), b = clear(nx, y + 1, nz, true);
+                if (a >= 0 && b >= 0) offer(c, nx, y, nz, 1 + a + b + danger(nx, y, nz), WALK);
+            }
+
+            // One up
+            double head = clear(x, y + 2, z, true);
+            if (head >= 0) {
+                if (w.standable(nx, y + 1, nz)) {
+                    offer(c, nx, y + 1, nz, 2 + head + danger(nx, y + 1, nz), UP);
+                } else if (dig && w.floor(nx, y, nz)) {
+                    double a = feetClear(nx, y + 1, nz), b = clear(nx, y + 2, nz, true);
+                    if (a >= 0 && b >= 0) offer(c, nx, y + 1, nz, 2 + head + a + b + danger(nx, y + 1, nz), UP);
+                }
+            }
+
+            // Down: walk off an edge and fall, or dig a step down
+            if (w.passable(nx, y, nz) && w.passable(nx, y + 1, nz) && !w.floor(nx, y - 1, nz)) {
+                for (int k = 1; k <= 24; k++) {
+                    int ty = y - k;
+                    if (!w.feetOk(nx, ty, nz)) break;
+                    if (w.standable(nx, ty, nz)) {
+                        boolean wet = w.water(nx, ty, nz);
+                        if (k <= 3 || wet) offer(c, nx, ty, nz, 1 + k * 0.5 + danger(nx, ty, nz), wet ? SWIM : DOWN);
+                        break;
+                    }
+                }
+            } else if (dig && w.floor(nx, y - 2, nz)) {
+                double a = clear(nx, y + 1, nz, true), b = clear(nx, y, nz, false), e = feetClear(nx, y - 1, nz);
+                if (a >= 0 && b >= 0 && e >= 0 && (a + b + e) > 0) offer(c, nx, y - 1, nz, 1.5 + a + b + e + danger(nx, y - 1, nz), DOWN);
+            }
+        }
+
+        // Ladders and vines
+        if (w.climbable(x, y, z) && w.passable(x, y + 2, z) && (w.climbable(x, y + 1, z) || w.standable(x, y + 1, z))) {
+            offer(c, x, y + 1, z, 1.5, CLIMB);
+        }
+        if (w.climbable(x, y - 1, z) && w.passable(x, y - 1, z)) offer(c, x, y - 1, z, 1.0, CLIMB);
+
+        // Swimming up and down
+        if (inWater) {
+            if (w.passable(x, y + 2, z) && (w.water(x, y + 1, z) || w.standable(x, y + 1, z))) offer(c, x, y + 1, z, 1.5, SWIM);
+            if (w.water(x, y - 1, z) && w.passable(x, y - 1, z)) offer(c, x, y - 1, z, 1.5, SWIM);
+        }
+
+        // Dig straight down onto solid ground
+        if (dig && !inWater && w.diggable(x, y - 1, z, false) && w.floor(x, y - 2, z)) {
+            double a = clear(x, y - 1, z, false);
+            if (a > 0) offer(c, x, y - 1, z, 1 + a + danger(x, y - 1, z), DIG_DOWN);
+        }
+    }
+
+    // Goals
+
+    static Goal near(double tx, double ty, double tz, double r) {
+        return new Goal() {
+            @Override public boolean reached(int x, int y, int z) {
+                double dx = x + 0.5 - tx, dy = y - ty, dz = z + 0.5 - tz;
+                return dx * dx + dz * dz + dy * dy * 0.5 <= r * r;
+            }
+
+            @Override public double h(int x, int y, int z) {
+                double dx = x + 0.5 - tx, dy = y - ty, dz = z + 0.5 - tz;
+                return Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) - r);
+            }
+        };
+    }
+
+    /** Stand where the eyes are within reach of the block and the block can be hit. */
+    static Goal reach(World w, BlockPos b, double reach) {
+        boolean exposed = w.exposed(b.getX(), b.getY(), b.getZ());
+        double cx = b.getX() + 0.5, cy = b.getY() + 0.5, cz = b.getZ() + 0.5;
+        return new Goal() {
+            @Override public boolean reached(int x, int y, int z) {
+                if (x == b.getX() && z == b.getZ() && (y == b.getY() || y + 1 == b.getY())) return false;
+                double dx = x + 0.5 - cx, dy = y + 1.62 - cy, dz = z + 0.5 - cz;
+                if (dx * dx + dy * dy + dz * dz > reach * reach) return false;
+                if (exposed) return true;
+                int ax = Math.abs(x - b.getX()), az = Math.abs(z - b.getZ());
+                int dyFeet = b.getY() - y;
+                return (ax + az == 1 && (dyFeet == 0 || dyFeet == 1)) || (ax == 0 && az == 0 && (dyFeet == -1 || dyFeet == 2));
+            }
+
+            @Override public double h(int x, int y, int z) {
+                double dx = x + 0.5 - cx, dy = y + 1.62 - cy, dz = z + 0.5 - cz;
+                return Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) - reach + 0.5);
+            }
+        };
+    }
+}

@@ -9,6 +9,7 @@ import com.kxinha.claudecompanion.Platform;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.loader.api.FabricLoader;
 
@@ -19,6 +20,7 @@ public final class ClaudeCompanionFabric implements ModInitializer {
         ClaudeCompanion.init(new FabricPlatform());
         ServerLifecycleEvents.SERVER_STARTED.register(ClaudeCompanion::serverStarted);
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> ClaudeCompanion.serverStopping());
+        ServerTickEvents.END_SERVER_TICK.register(ClaudeCompanion::serverTick);
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> ClaudeCompanion.registerCommands(dispatcher));
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) -> !ClaudeCompanion.onChat(sender, message.signedContent()));
     }

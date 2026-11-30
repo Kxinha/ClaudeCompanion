@@ -368,7 +368,7 @@ public final class ClaudeSession {
         }
     }
 
-    private static void kill(Process p) {
+    public static void kill(Process p) {
         p.descendants().forEach(ProcessHandle::destroy);
         p.destroy();
         TIMER.schedule(() -> {
@@ -404,12 +404,12 @@ public final class ClaudeSession {
     }
 
     /** Same folder naming Claude Code uses for per project data: every non alphanumeric char becomes a hyphen. */
-    static Path memoryDir(Path workDir) {
+    public static Path memoryDir(Path workDir) {
         String slug = workDir.toAbsolutePath().normalize().toString().replaceAll("[^a-zA-Z0-9]", "-");
         return Path.of(System.getProperty("user.home"), ".claude", "projects", slug, "memory");
     }
 
-    static String findClaude() {
+    public static String findClaude() {
         String cfg = Config.claudeCommand.trim();
         String home = System.getProperty("user.home");
         if (!cfg.isEmpty()) {

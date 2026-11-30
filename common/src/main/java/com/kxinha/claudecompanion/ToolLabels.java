@@ -37,6 +37,7 @@ final class ToolLabels {
             case "get_recipes" -> out.add("recipes" + opt(in, "item"));
             case "list_mods" -> out.add("listing mods");
             case "get_world_info" -> out.add("world info");
+            case "get_advancements" -> out.add("checking advancements" + opt(in, "player"));
             case "Read" -> out.add("reading " + file(in));
             case "Write", "Edit" -> out.add("writing " + file(in));
             case "Glob", "Grep" -> out.add("searching files" + opt(in, "pattern"));
