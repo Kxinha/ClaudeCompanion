@@ -27,6 +27,8 @@ final class Nav {
     private Body.Digger digger;
     private int replans;
     private int partialHops;
+    private int hopsNoGain;
+    private double bestH;
     private int stuck;
     private int noProgress;
     private double lastX, lastY, lastZ;
@@ -43,6 +45,8 @@ final class Nav {
         dig = allowDig && Config.botDigForPaths;
         replans = 0;
         partialHops = 0;
+        hopsNoGain = 0;
+        bestH = Double.MAX_VALUE;
         error = "";
         state = St.WORKING;
         search = null;
@@ -118,10 +122,21 @@ final class Nav {
     private St follow(ServerPlayer p, World w) {
         if (idx >= path.size()) {
             if (partial) {
-                if (++partialHops > 12) {
-                    error = "the way there is too long or blocked";
+                // Far trips are walked leg by leg. Keep going while the legs get closer, however far it is.
+                BlockPos f = feet(w, p);
+                double h = goal.h(f.getX(), f.getY(), f.getZ());
+                if (h < bestH - 3) {
+                    bestH = h;
+                    hopsNoGain = 0;
+                } else if (++hopsNoGain >= 4) {
+                    error = "the way there is blocked";
                     return state = St.FAILED;
                 }
+                if (++partialHops > 2000) {
+                    error = "the way there is too long";
+                    return state = St.FAILED;
+                }
+                replans = 0;
                 path = List.of();
                 return St.WORKING;
             }
@@ -179,7 +194,11 @@ final class Nav {
             noProgress = 0;
             return follow(p, w);
         }
-        if (horiz > 5 || Math.abs(dy) > 5) return replan(p, "pushed off the path");
+        // Off the path means far from this step, or outside the heights between the last step and this one
+        // (a drop into deep water is a legal step that starts well above it).
+        if (horiz > 5 || p.getY() < Math.min(prev.y(), n.y()) - 3 || p.getY() > Math.max(prev.y(), n.y()) + 3) {
+            return replan(p, "pushed off the path");
+        }
 
         Body.face(p, tx, tz);
         p.zza = horiz < 0.15 ? 0f : 1f;

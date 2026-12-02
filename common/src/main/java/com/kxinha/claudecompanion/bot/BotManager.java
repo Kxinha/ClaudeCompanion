@@ -167,12 +167,12 @@ public final class BotManager {
             if (napLevel != null) {
                 if (!humansAsleep(napLevel)) {
                     napping.remove(r.owner);
-                    placeInWorld(r, owner);
+                    placeInWorld(r, owner, false);
                 }
                 continue;
             }
             if (bot == null) {
-                placeInWorld(r, owner);
+                placeInWorld(r, owner, false);
                 continue;
             }
             if (!bot.isSleeping() && !bot.isDeadOrDying() && humansAsleep(bot.serverLevel())) {
@@ -194,12 +194,14 @@ public final class BotManager {
         return humans > 0;
     }
 
-    private void placeInWorld(Record r, ServerPlayer owner) {
+    /** bring: put it next to the owner (on /claude spawn or the first time). Otherwise it comes back where it was. */
+    private void placeInWorld(Record r, ServerPlayer owner, boolean bring) {
         if (server.getPlayerList().getPlayer(r.uuid) != null) return;
         try {
+            boolean known = Files.exists(server.getWorldPath(LevelResource.PLAYER_DATA_DIR).resolve(r.uuid + ".dat"));
             ServerPlayer p = BotCompat.spawn(server, owner.serverLevel(), new GameProfile(r.uuid, r.name));
             p.setGameMode(GameType.SURVIVAL);
-            Actions.teleportNear(p, owner);
+            if (bring || !known) Actions.teleportNear(p, owner);
             bots.computeIfAbsent(r.owner, k -> new Bot(server, this, r));
         } catch (Exception e) {
             ClaudeCompanion.LOG.error("Claude Companion could not spawn the bot", e);
@@ -353,7 +355,7 @@ public final class BotManager {
         r.ownerName = player.getGameProfile().getName();
         r.active = true;
         save();
-        placeInWorld(r, player);
+        placeInWorld(r, player, true);
         Bot b = bots.get(player.getUUID());
         if (b != null) {
             info(player, r.name + " joined, playing in survival with model " + show(Config.botModel) + " and effort " + show(Config.botEffort) + ".");
@@ -470,10 +472,10 @@ public final class BotManager {
                 info(player, r.name + " starts a fresh conversation. Notes and memory files are kept.");
             }
             case "follow" -> {
-                b.stopCurrent(p, "told to follow");
                 b.setFollow(true);
-                b.session.event(r.ownerName + " told you to follow them.", false);
-                info(player, r.name + " follows you.");
+                b.start(new Actions.Follow(r.owner, Config.botFollowDistance));
+                b.session.event(r.ownerName + " told you to follow them. You are walking behind them now.", false);
+                info(player, r.name + " follows you, walking.");
             }
             case "stay" -> {
                 b.stopCurrent(p, "told to stay");

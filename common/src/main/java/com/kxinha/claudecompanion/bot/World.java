@@ -138,6 +138,12 @@ final class World {
         return s != null && isWater(s);
     }
 
+    /** Still water at least two blocks deep, safe to land in from high up. Streams and waterfalls are not. */
+    boolean deepStillWater(int x, int y, int z) {
+        BlockState a = state(x, y, z), b = state(x, y - 1, z);
+        return a != null && b != null && isWater(a) && isWater(b) && a.getFluidState().isSource() && b.getFluidState().isSource();
+    }
+
     /** Feet may also be inside very thin blocks like carpets or a snow layer. */
     boolean feetOk(int x, int y, int z) {
         BlockState s = state(x, y, z);

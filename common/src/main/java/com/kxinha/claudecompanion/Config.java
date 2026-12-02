@@ -36,7 +36,8 @@ public final class Config {
     public static volatile boolean botDigForPaths = true;
     public static volatile int botMaxPathNodes = 40000;
     public static volatile boolean botSprint = true;
-    public static volatile boolean botTeleportToOwner = true;
+    /** never, dimension or far. */
+    public static volatile String botTeleport = "never";
     public static volatile int botTeleportDistance = 48;
     public static volatile double botFollowDistance = 3.0;
 
@@ -83,7 +84,8 @@ public final class Config {
             botDigForPaths = parseBool(p.getProperty("botDigForPaths"), botDigForPaths);
             botMaxPathNodes = clamp(parseInt(p.getProperty("botMaxPathNodes"), botMaxPathNodes), 2000, 400000);
             botSprint = parseBool(p.getProperty("botSprint"), botSprint);
-            botTeleportToOwner = parseBool(p.getProperty("botTeleportToOwner"), botTeleportToOwner);
+            String tp = p.getProperty("botTeleport", botTeleport).trim().toLowerCase(java.util.Locale.ROOT);
+            if (tp.equals("never") || tp.equals("dimension") || tp.equals("far")) botTeleport = tp;
             botTeleportDistance = clamp(parseInt(p.getProperty("botTeleportDistance"), botTeleportDistance), 12, 512);
             botFollowDistance = Math.max(1.5, Math.min(16, parseInt(p.getProperty("botFollowDistance"), (int) botFollowDistance)));
             lastModified = mod;
@@ -149,10 +151,13 @@ public final class Config {
                 "Path search limit per leg (2000 to 400000). Higher finds longer paths but costs more server time.");
         entry(b, "botSprint", String.valueOf(botSprint),
                 "Sprint on long straight paths.");
-        entry(b, "botTeleportToOwner", String.valueOf(botTeleportToOwner),
-                "While following, teleport next to the owner when far away or in another dimension, like a tamed wolf.");
+        entry(b, "botTeleport", botTeleport,
+                "never (default) means the bot always walks, like a real player, and never jumps to you on its own.",
+                "dimension lets it teleport to you only when you are in another dimension and it is following you.",
+                "far also teleports it while following when it is farther than botTeleportDistance or cannot find a way to you.",
+                "/claude spawn always brings it next to you, that is the way to call it on purpose.");
         entry(b, "botTeleportDistance", String.valueOf(botTeleportDistance),
-                "Distance in blocks that triggers that teleport (12 to 512).");
+                "Distance in blocks for botTeleport=far (12 to 512).");
         entry(b, "botFollowDistance", String.valueOf((int) botFollowDistance),
                 "How close the bot stays when following (2 to 16).");
         try {

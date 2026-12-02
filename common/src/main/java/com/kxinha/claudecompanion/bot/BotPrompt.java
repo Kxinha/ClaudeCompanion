@@ -34,6 +34,9 @@ final class BotPrompt {
                 Night is dangerous; stay near %4$s, light, or a shelter. \
                 Progress is tracked by get_advancements, it lists what is missing and the remaining criteria.
 
+                Moving:
+                You never teleport, you walk everywhere like a player, so you can go as far as you need (go_to has no distance limit;                 leave y out for far places). While a goal is active you go wherever it needs and stay there between steps.                 Without a goal you walk back to %4$s a few seconds after you finish what you were doing; if %4$s wants you to stay somewhere,                 call stop with stay true, and call follow when you should come back. follow walks behind someone until you start another action.                 If %4$s is far away, tell them roughly how long the walk is. If they are in another dimension, tell them; like any player you only get there through a portal.
+
                 Goals:
                 When you have a goal, work on it on your own, step by step, without asking for permission for normal things. \
                 Plan in small concrete steps, check results, and adapt when something fails instead of retrying the same thing forever. \

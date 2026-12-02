@@ -162,6 +162,11 @@ final class BotSession {
         worker.interrupt();
     }
 
+    /** Start time of the running turn, or 0 when no turn runs. */
+    long turnStartedAt() {
+        return inTurn ? turnStart : 0;
+    }
+
     String state() {
         if (inTurn) return "thinking for " + (System.currentTimeMillis() - turnStart) / 1000 + "s";
         long now = System.currentTimeMillis();
