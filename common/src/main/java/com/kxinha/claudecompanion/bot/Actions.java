@@ -24,6 +24,7 @@ import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.AbstractFurnaceBlock;
 import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.ChestBlock;
@@ -356,7 +357,9 @@ final class Actions {
                     List<BlockPos> cand = findBlocks(p, filter, radius, 24, skip);
                     if (cand.isEmpty()) {
                         if (mined > 0) ok("mined " + mined + " " + what + ", no more within " + radius + " blocks." + gained(p));
-                        else fail("no " + what + " found within " + radius + " blocks of " + here(p) + " (only loaded chunks are searched)");
+                        else fail("no " + what + " found within " + radius + " blocks of " + here(p) + " (only loaded chunks are searched)."
+                                + " Next, explore with looking_for " + what + " to search farther" + (radius < 96 ? ", or mine again with radius 96" : "")
+                                + ". Ores are underground, dig down or look in caves");
                         return;
                     }
                     World w = new World(lvl);
@@ -929,6 +932,7 @@ final class Actions {
         private int phase;
         private BlockPos table;
         private boolean triedParts;
+        private String tableNote = "";
 
         Craft(net.minecraft.world.item.Item item, int count) {
             super("craft");
@@ -962,7 +966,7 @@ final class Actions {
             if (r.made() > 0) {
                 if (atTable) Body.lookAt(p, Vec3.atCenterOf(near));
                 p.swing(InteractionHand.MAIN_HAND, true);
-                ok(r.message() + "." + gained(p));
+                ok(r.message() + "." + tableNote + gained(p));
                 return;
             }
             if (!r.needsTable() || phase == 2 && atTable) {
@@ -971,12 +975,24 @@ final class Actions {
             }
             table = nearestTable(p, 24);
             if (table == null) {
+                Predicate<ItemStack> isTable = s -> s.getItem() == Items.CRAFTING_TABLE;
+                boolean made = false;
+                if (Inv.find(p, isTable) < 0) {
+                    // Like a player: make a table from planks or a log on the spot.
+                    made = BotCompat.craft(p, Items.CRAFTING_TABLE, 1, false).made() > 0
+                            || makeParts(p, Items.CRAFTING_TABLE, false, 2) && BotCompat.craft(p, Items.CRAFTING_TABLE, 1, false).made() > 0;
+                    if (!made) {
+                        fail(r.message() + ". There is no crafting table within 24 blocks and I cannot make one (it takes 4 planks, one log is enough)");
+                        return;
+                    }
+                }
                 StringBuilder why = new StringBuilder();
-                BlockPos placed = placeNearby(p, s -> Inv.id(s.getItem()).equals("minecraft:crafting_table"), why);
+                BlockPos placed = placeNearby(p, isTable, why);
                 if (placed == null) {
-                    fail(r.message() + ". There is no crafting table nearby and I could not place one: " + why);
+                    fail(r.message() + ". There is no crafting table nearby and I could not place " + (made ? "the one I made" : "mine") + " (" + why + ")");
                     return;
                 }
+                tableNote = " Placed a crafting table" + (made ? " I made" : "") + " at " + fmt(placed) + ".";
                 table = placed;
                 phase = 2;
                 return;
@@ -1210,12 +1226,21 @@ final class Actions {
     }
 
     static final class Attack extends Action {
+        static final int RADIUS = 64;
         private final Predicate<Entity> filter;
         private final String what;
         private final int want;
+        private final Set<UUID> skip = new HashSet<>();
+        private final Fight.Chase chase = new Fight.Chase();
         private UUID target;
         private int kills;
-        private Vec3 goalAt;
+        private int unreachable;
+        private int targetTicks;
+        private String lastWhy = "";
+        /** Where the last kill dropped its loot, picked up before moving on. */
+        private Vec3 lootAt;
+        private int lootTicks;
+        private UUID chasingItem;
 
         Attack(Predicate<Entity> filter, String what, int want, UUID first) {
             super("attack");
@@ -1225,9 +1250,15 @@ final class Actions {
             this.target = first;
         }
 
+        /** The defend reflex may step in against something attacking it meanwhile, and it eats when hungry. */
         @Override
         boolean interruptible() {
-            return false;
+            return true;
+        }
+
+        private String weaponText(ServerPlayer p) {
+            String w = Fight.weaponName(p);
+            return w != null ? " Fought with " + w + "." : " Fought bare handed, a sword or axe kills several times faster.";
         }
 
         @Override
@@ -1237,51 +1268,376 @@ final class Actions {
             Entity cur = entity(p, target);
             if (cur instanceof LivingEntity le && !le.isAlive()) {
                 kills++;
+                lootAt = le.position();
+                lootTicks = 0;
                 target = null;
                 cur = null;
             }
-            if (cur == null) {
+            if (lootAt != null && pickUpLoot(b, p)) return;
+            if (cur == null || cur.level() != p.level()) {
                 target = null;
                 if (kills >= want) {
-                    ok("killed " + kills + " " + what + "." + gained(p));
+                    ok("killed " + kills + " " + what + "." + weaponText(p) + gained(p));
                     return;
                 }
                 LivingEntity best = null;
-                for (LivingEntity e : p.serverLevel().getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(24),
-                        e -> attackable(b, e, p) && filter.test(e))) {
+                for (LivingEntity e : p.serverLevel().getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(RADIUS),
+                        e -> attackable(b, e, p) && filter.test(e) && !skip.contains(e.getUUID()))) {
                     if (best == null || e.distanceTo(p) < best.distanceTo(p)) best = e;
                 }
                 if (best == null) {
-                    if (kills > 0) ok("killed " + kills + " " + what + ", none left nearby." + gained(p));
-                    else fail("no " + what + " within 24 blocks");
+                    String unreach = unreachable > 0 ? " (" + unreachable + " I saw were out of reach" + (lastWhy.isEmpty() ? "" : ", " + lastWhy) + ")" : "";
+                    if (kills > 0) ok("killed " + kills + " " + what + ", no more within " + RADIUS + " blocks" + unreach + "." + weaponText(p) + gained(p));
+                    else fail("no " + what + " within " + RADIUS + " blocks of " + here(p) + unreach + ". Next, explore with looking_for " + what
+                            + " to search farther (animals live on grass, monsters come out at night and in caves)");
                     return;
                 }
                 target = best.getUUID();
                 cur = best;
-                goalAt = null;
+                chase.reset();
+                targetTicks = 0;
             }
             LivingEntity t = (LivingEntity) cur;
-            double d = p.distanceTo(t);
-            if (d > 40) {
-                fail("it got away");
+            if (p.distanceTo(t) > RADIUS + 16 || ++targetTicks > 20 * 60) {
+                giveUp(b, p, t, p.distanceTo(t) > RADIUS + 16 ? "one got away" : "one took too long");
                 return;
             }
-            Bot.holdWeapon(p);
-            if (d > 2.8) {
-                if (goalAt == null || goalAt.distanceTo(t.position()) > 1.5 || b.nav.state() != Nav.St.WORKING) {
-                    b.nav.go(PathSearch.near(t.getX(), t.getY(), t.getZ(), 1.8), true);
-                    goalAt = t.position();
-                }
-                b.nav.tick(p);
-                if (d < 6) Body.lookAt(p, t);
-                return;
+            if (!Fight.tick(b, p, t, chase, true)) giveUp(b, p, t, b.nav.error);
+        }
+
+        /** True while there is loot left to walk to, for a few seconds at most. */
+        private boolean pickUpLoot(Bot b, ServerPlayer p) {
+            if (++lootTicks > 120 || Inv.freeSlots(p) == 0) {
+                lootAt = null;
+                return false;
             }
+            Vec3 at = lootAt;
+            ItemEntity best = null;
+            for (ItemEntity e : p.serverLevel().getEntitiesOfClass(ItemEntity.class, new AABB(at, at).inflate(6), e -> e.isAlive())) {
+                if (best == null || e.distanceTo(p) < best.distanceTo(p)) best = e;
+            }
+            if (best == null) {
+                // Loot appears on the death tick, but give it a moment in case it is still flying.
+                if (lootTicks > 5) lootAt = null;
+                return lootAt != null;
+            }
+            if (!best.getUUID().equals(chasingItem) || b.nav.state() != Nav.St.WORKING) {
+                b.nav.go(PathSearch.near(best.getX(), best.getY(), best.getZ(), 0.6), false);
+                chasingItem = best.getUUID();
+            }
+            if (b.nav.tick(p) == Nav.St.FAILED) {
+                lootAt = null;
+                return false;
+            }
+            return true;
+        }
+
+        private void giveUp(Bot b, ServerPlayer p, LivingEntity t, String why) {
+            skip.add(t.getUUID());
+            unreachable++;
+            lastWhy = why == null ? "" : why;
+            target = null;
             b.nav.stop(p);
-            Body.lookAt(p, t);
-            p.zza = d > 2.2 ? 0.6f : 0f;
-            if (p.getAttackStrengthScale(0.5f) >= 0.95f && p.hasLineOfSight(t)) {
-                p.attack(t);
-                p.swing(InteractionHand.MAIN_HAND, true);
+        }
+    }
+
+    /** Walks in a direction leg by leg, notes what it sees, and stops early when it finds what it looks for. */
+    static final class Explore extends Action {
+        private final double dirX, dirZ;
+        private final String dirName;
+        private final int distance;
+        private final String lookingFor;
+        private final Predicate<BlockState> blocks;
+        private final Predicate<Entity> entities;
+        private Vec3 start;
+        private boolean walking;
+        private Vec3 legStart;
+        private int legFails;
+        private double turn;
+        private final Set<String> biomes = new java.util.LinkedHashSet<>();
+        private final java.util.Map<String, Integer> seen = new java.util.LinkedHashMap<>();
+        private final java.util.Map<String, BlockPos> spotted = new java.util.LinkedHashMap<>();
+
+        Explore(double dirX, double dirZ, String dirName, int distance, String lookingFor, Predicate<BlockState> blocks, Predicate<Entity> entities) {
+            super("explore");
+            double l = Math.hypot(dirX, dirZ);
+            this.dirX = dirX / l;
+            this.dirZ = dirZ / l;
+            this.dirName = dirName;
+            this.distance = distance;
+            this.lookingFor = lookingFor;
+            this.blocks = blocks;
+            this.entities = entities;
+        }
+
+        private String summary() {
+            StringBuilder sb = new StringBuilder();
+            if (!biomes.isEmpty()) sb.append(" Biomes ").append(String.join(", ", biomes)).append('.');
+            if (!seen.isEmpty()) {
+                sb.append(" Saw ");
+                int n = 0;
+                for (var e : seen.entrySet()) {
+                    if (n++ >= 12) break;
+                    sb.append(n > 1 ? ", " : "").append(e.getKey()).append(e.getValue() > 1 ? " x" + e.getValue() : "");
+                }
+                sb.append('.');
+            }
+            if (!spotted.isEmpty()) {
+                sb.append(" In view ");
+                int n = 0;
+                for (var e : spotted.entrySet()) sb.append(n++ > 0 ? ", " : "").append(e.getKey()).append(" at ").append(fmt(e.getValue()));
+                sb.append('.');
+            }
+            return sb.toString();
+        }
+
+        private static final java.util.Map<net.minecraft.world.level.block.Block, Boolean> NOTABLE = new java.util.concurrent.ConcurrentHashMap<>();
+
+        /** Ores, chests and spawners are worth a note. */
+        private static boolean notable(BlockState s) {
+            return NOTABLE.computeIfAbsent(s.getBlock(), bl -> {
+                String id = Inv.id(bl);
+                return id.endsWith("_ore") || id.endsWith("chest") || id.endsWith("spawner");
+            });
+        }
+
+        private void look(ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            lvl.getBiome(p.blockPosition()).unwrapKey().ifPresent(k -> biomes.add(k.location().getPath()));
+            java.util.Map<String, Integer> now = new java.util.HashMap<>();
+            for (Entity e : lvl.getEntities(p, p.getBoundingBox().inflate(24), e -> e instanceof LivingEntity && e.isAlive() && !(e instanceof Player))) {
+                now.merge(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath(), 1, Integer::sum);
+            }
+            now.forEach((k, v) -> seen.merge(k, v, Math::max));
+            // Ores and the like in cave walls, where a player would spot them. The first of each kind is kept.
+            World w = new World(lvl);
+            for (BlockPos bp : findBlocks(p, Explore::notable, 16, 30, null)) {
+                if (spotted.size() >= 12) break;
+                if (!w.exposed(bp.getX(), bp.getY(), bp.getZ())) continue;
+                spotted.putIfAbsent(Inv.id(lvl.getBlockState(bp).getBlock()).replace("minecraft:", ""), bp);
+            }
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            if (start == null) start = p.position();
+            double went = Math.hypot(p.getX() - start.x, p.getZ() - start.z);
+            status = String.format(Locale.ROOT, "%.0f/%d blocks %s%s", went, distance, dirName, lookingFor == null ? "" : ", looking for " + lookingFor);
+            if (ticks % 20 == 1 && lookingFor != null) {
+                Entity foundE = null;
+                if (entities != null) {
+                    for (Entity e : p.serverLevel().getEntities(p, p.getBoundingBox().inflate(48), e -> e.isAlive() && entities.test(e))) {
+                        if (foundE == null || e.distanceTo(p) < foundE.distanceTo(p)) foundE = e;
+                    }
+                }
+                if (foundE != null) {
+                    ok(String.format(Locale.ROOT, "found %s at %s, %.0f blocks from me, after %.0f blocks %s. I am at %s.%s",
+                            foundE.getName().getString(), fmt(foundE.blockPosition()), foundE.distanceTo(p), went, dirName, here(p), summary()));
+                    return;
+                }
+                if (blocks != null) {
+                    List<BlockPos> l = findBlocks(p, blocks, 24, 1, null);
+                    if (!l.isEmpty()) {
+                        BlockPos f = l.get(0);
+                        ok(String.format(Locale.ROOT, "found %s at %s, %.0f blocks from me, after %.0f blocks %s. I am at %s.%s",
+                                Inv.id(p.serverLevel().getBlockState(f).getBlock()), fmt(f), Math.sqrt(f.distSqr(p.blockPosition())), went, dirName, here(p), summary()));
+                        return;
+                    }
+                }
+            }
+            if (ticks % 40 == 1) look(p);
+            if (went >= distance) {
+                ok(String.format(Locale.ROOT, "explored %.0f blocks %s, now at %s.%s%s", went, dirName, here(p),
+                        lookingFor == null ? "" : " Did not find " + lookingFor + ", try another direction or go farther.", summary()));
+                return;
+            }
+            if (!walking || b.nav.state() != Nav.St.WORKING) {
+                double ang = Math.atan2(dirZ, dirX) + turn;
+                // Legs are never shorter than the arrival radius, or the last one would end without a step.
+                double step = Math.max(10, Math.min(32, distance - went + 6));
+                b.nav.go(PathSearch.nearXZ(p.getX() + Math.cos(ang) * step, p.getZ() + Math.sin(ang) * step, 2.5), true);
+                legStart = p.position();
+                walking = true;
+            }
+            Nav.St st = b.nav.tick(p);
+            if (st == Nav.St.ARRIVED && legStart.distanceTo(p.position()) < 2) st = Nav.St.FAILED;
+            if (st == Nav.St.ARRIVED) {
+                walking = false;
+                legFails = 0;
+                turn *= 0.5;
+            } else if (st == Nav.St.FAILED) {
+                walking = false;
+                legFails++;
+                turn = (legFails % 2 == 1 ? 1 : -1) * Math.PI / 4 * ((legFails + 1) / 2);
+                if (legFails > 6) {
+                    fail(String.format(Locale.ROOT, "the way %s is blocked (%s), explored %.0f blocks, now at %s. Try another direction.%s",
+                            dirName, b.nav.error, went, here(p), summary()));
+                }
+            }
+        }
+    }
+
+    /** Places many blocks of one kind in a box: filled, hollow, walls, floor or roof. Bottom layer first. */
+    static final class Build extends Action {
+        static final int MAX = 512;
+        private final Predicate<ItemStack> item;
+        private final String what;
+        private final List<BlockPos> todo;
+        private final Set<Long> pending = new HashSet<>();
+        private final java.util.Map<Long, Integer> tries = new java.util.HashMap<>();
+        private final int total;
+        private int placed;
+        private int occupied;
+        private int failedSpots;
+        private BlockPos target;
+        private int cooldown;
+        private int navFails;
+        private String lastErr = "";
+
+        Build(Predicate<ItemStack> item, String what, List<BlockPos> spots) {
+            super("build");
+            this.item = item;
+            this.what = what;
+            this.todo = new ArrayList<>(spots);
+            this.total = spots.size();
+            for (BlockPos b : spots) pending.add(b.asLong());
+        }
+
+        static List<BlockPos> shape(BlockPos a, BlockPos b, String mode) {
+            int x1 = Math.min(a.getX(), b.getX()), x2 = Math.max(a.getX(), b.getX());
+            int y1 = Math.min(a.getY(), b.getY()), y2 = Math.max(a.getY(), b.getY());
+            int z1 = Math.min(a.getZ(), b.getZ()), z2 = Math.max(a.getZ(), b.getZ());
+            List<BlockPos> out = new ArrayList<>();
+            for (int y = y1; y <= y2; y++) {
+                for (int x = x1; x <= x2; x++) {
+                    for (int z = z1; z <= z2; z++) {
+                        boolean side = x == x1 || x == x2 || z == z1 || z == z2;
+                        boolean keep = switch (mode) {
+                            case "hollow" -> side || y == y1 || y == y2;
+                            case "walls" -> side;
+                            case "floor" -> y == y1;
+                            case "roof" -> y == y2;
+                            default -> true;
+                        };
+                        if (keep) {
+                            out.add(new BlockPos(x, y, z));
+                            if (out.size() > MAX) return out;
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+
+        private static boolean supported(ServerLevel lvl, BlockPos pos) {
+            for (Direction d : Direction.values()) {
+                BlockPos n = pos.relative(d);
+                BlockState s = lvl.getBlockState(n);
+                if (!s.canBeReplaced() && !s.getCollisionShape(lvl, n).isEmpty()) return true;
+            }
+            return false;
+        }
+
+        private boolean overlapsPending(int x, int y, int z) {
+            return pending.contains(BlockPos.asLong(x, y, z)) || pending.contains(BlockPos.asLong(x, y + 1, z));
+        }
+
+        private void drop(BlockPos b) {
+            todo.remove(b);
+            pending.remove(b.asLong());
+            if (b.equals(target)) target = null;
+        }
+
+        private String report(ServerPlayer p) {
+            StringBuilder sb = new StringBuilder("placed " + placed + " of " + total + " " + what);
+            if (occupied > 0) sb.append(", ").append(occupied).append(" spots already had other blocks (left alone)");
+            if (failedSpots > 0) sb.append(", ").append(failedSpots).append(" spots failed (").append(lastErr).append(')');
+            if (!todo.isEmpty()) sb.append(", ").append(todo.size()).append(" left");
+            return sb.append(". Now at ").append(here(p)).append('.').append(gained(p)).toString();
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            snapshot(p);
+            status = placed + "/" + total + " " + what;
+            if (cooldown > 0) {
+                cooldown--;
+                return;
+            }
+            ServerLevel lvl = p.serverLevel();
+            if (target == null) {
+                // Skip what is already done or taken, then the lowest supported spot, nearest first.
+                BlockPos best = null;
+                double bestScore = Double.MAX_VALUE;
+                for (BlockPos c : new ArrayList<>(todo)) {
+                    BlockState s = lvl.getBlockState(c);
+                    if (!s.canBeReplaced()) {
+                        if (!item.test(new ItemStack(s.getBlock().asItem()))) occupied++;
+                        drop(c);
+                        continue;
+                    }
+                    if (!supported(lvl, c)) continue;
+                    double score = c.getY() * 1000.0 + Math.sqrt(c.distToCenterSqr(p.getX(), p.getEyeY(), p.getZ()));
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = c;
+                    }
+                }
+                if (todo.isEmpty()) {
+                    ok(report(p));
+                    return;
+                }
+                if (best == null) {
+                    fail(report(p) + " The rest has nothing next to it to place against, build up to it first");
+                    return;
+                }
+                target = best;
+                navFails = 0;
+            }
+            if (Inv.find(p, item) < 0) {
+                fail("ran out of " + what + ", " + report(p));
+                return;
+            }
+            BlockPos t = target;
+            boolean inside = p.getBoundingBox().intersects(new AABB(t));
+            if (Body.eyeDist(p, t) > 4.5 || inside) {
+                if (b.nav.state() != Nav.St.WORKING) {
+                    PathSearch.Goal near = PathSearch.reach(new World(lvl), t, 4.2);
+                    b.nav.go(new PathSearch.Goal() {
+                        @Override public boolean reached(int x, int y, int z) {
+                            return !overlapsPending(x, y, z) && near.reached(x, y, z);
+                        }
+
+                        @Override public double h(int x, int y, int z) {
+                            return near.h(x, y, z);
+                        }
+                    }, true);
+                }
+                Nav.St st = b.nav.tick(p);
+                if (st == Nav.St.FAILED) {
+                    lastErr = "could not get close, " + b.nav.error;
+                    failedSpots++;
+                    drop(t);
+                    if (++navFails > 8) fail(report(p) + " Could not reach the rest");
+                }
+                if (st != Nav.St.ARRIVED) return;
+                b.nav.stop(p);
+            }
+            Inv.hold(p, item);
+            String err = Body.place(p, t);
+            if (err == null) {
+                placed++;
+                drop(t);
+                cooldown = 3;
+                return;
+            }
+            lastErr = err;
+            int n = tries.merge(t.asLong(), 1, Integer::sum);
+            target = null;
+            cooldown = 5;
+            if (n >= 3) {
+                failedSpots++;
+                drop(t);
             }
         }
     }
@@ -1308,7 +1664,7 @@ final class Actions {
                     if (best == null || e.distanceTo(p) < best.distanceTo(p)) best = e;
                 }
                 if (best == null) {
-                    fail("no " + what + " within 16 blocks");
+                    fail("no " + what + " within 16 blocks. go_to it first, or explore with looking_for " + what + " to search farther");
                     return;
                 }
                 target = best.getUUID();

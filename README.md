@@ -96,7 +96,9 @@ All of these show up with tab completion.
 
 **Talking.** Just write in the normal chat. When you are the only person online, the companion hears everything you say. With other people online, start with its name or `@bot`. It answers in public chat like any player, in your language. Messages starting with `@claude` still go privately to the guide.
 
-**Playing.** The companion has no commands and no cheats. Everything comes from its own hands: it finds a path (digging through natural blocks and swimming when needed, never through builds), mines with the best tool it has and picks up the drops, crafts at a crafting table (placing one if it carries one), smelts in furnaces, opens chests, places and breaks blocks, uses items, beds, doors and buttons, feeds and breeds animals, and hunts mobs. By reflex it fights monsters that go after it or you, runs from creepers, eats when hungry and puts on better armor. When you sleep it takes a short nap out of the world so the night can be skipped.
+**Playing.** The companion has no commands and no cheats. Everything comes from its own hands: it finds a path (digging through natural blocks and swimming when needed, never through builds), mines with the best tool it has and picks up the drops, crafts at a crafting table (making and placing one from its own wood when none is near), smelts in furnaces, opens chests, places and breaks blocks, builds walls, floors and roofs, explores to find what it needs, uses items, beds, doors and buttons, feeds and breeds animals, and hunts mobs. By reflex it eats when hungry and puts on better armor. When you sleep it takes a short nap out of the world so the night can be skipped.
+
+**Fighting.** Fights are handled by the mod itself every tick, not by Claude, so they are as fast with `haiku` as with `opus`. The companion holds its best weapon (by damage per second, so a sword beats an axe and anything beats fists), runs straight at the target when the ground is safe, and jumps before each swing so the hit lands as a critical hit. On its own it fights monsters that go after it or you, the mob that just shot or hit it, and monsters you are hitting. It runs from creepers about to blow and from Wardens, leaves iron golems alone, and when it is nearly dead without a weapon it backs off to eat before going back in. After a kill it picks up the loot. It tells Claude when it has no weapon, so the first thing it makes is a sword.
 
 **Moving.** It never teleports. It walks, swims and digs everywhere like a player, with no distance limit: long trips are walked leg by leg as chunks load. With a goal it goes wherever the goal needs and stays there between steps. Without a goal it walks back to you a few seconds after it finishes something, unless you told it to stay. `/claude spawn` is the only way to pull it next to you on purpose.
 
@@ -104,7 +106,7 @@ All of these show up with tab completion.
 
 **Modpacks.** It reads the registry, recipes and installed mods of your pack, mines modded ores by tag (`#c:ores/tin`) and crafts modded recipes like any other. Machines with their own interfaces may need `use_block` and chests may need you.
 
-**Cost.** Every turn uses your Claude plan like a message in the terminal, and a goal can mean many turns. `sonnet` or `haiku` with `low` or `medium` effort is plenty for playing and is the default (`sonnet`, `low`). `/claude bot stop` or `/claude goal pause` stops it from using more.
+**Cost and speed.** Every turn uses your Claude plan like a message in the terminal, and a goal can mean many turns. `sonnet` with `low` effort is the default and the best mix for playing. `haiku` answers a bit faster but plans worse on long goals. Higher effort makes every turn think longer before it acts, so the companion feels slower, and it does not change fights, which the mod handles. `/claude bot stop` or `/claude goal pause` stops it from using more.
 
 **Saved.** The companion is saved per world in `<world>/claudecompanion/bots.json`. It leaves when you leave and comes back where it was when you join again (only the very first spawn puts it next to you).
 
@@ -117,9 +119,12 @@ The companion's tools:
 | `go_to`, `follow`, `stop` | Walks to coordinates (any distance, `y` optional), a player or a mob, follows someone, stops |
 | `mine`, `collect_items`, `break_block`, `place_block` | Gets and places blocks, picks up items |
 | `craft`, `smelt` | Crafts (also the planks and sticks a recipe needs), smelts and cooks |
-| `attack`, `eat`, `equip`, `give` | Fights, eats, equips, gives or drops items |
+| `attack` | Hunts mobs within 64 blocks with its best weapon and jump hits, then picks up the loot |
+| `explore` | Walks in a direction until it finds a block or mob (`looking_for`), and reports biomes, mobs and ores seen |
+| `build` | Places up to 512 blocks between two corners as a fill, hollow box, walls, floor or roof |
+| `eat`, `equip`, `give` | Eats, equips, gives or drops items |
 | `use_item`, `use_block`, `use_entity`, `container` | Right click on air, blocks and entities, chest deposit and withdraw |
-| `wait`, `set_goal`, `finish_goal`, `set_notes` | Waits for news, manages its goal and its own notes |
+| `wait`, `set_goal`, `finish_goal`, `set_notes` | Waits for news (up to 50 seconds per call), manages its goal and its own notes |
 
 It can also read the world with `get_inventory`, `scan_area`, `get_nearby_entities`, `get_block`, `search_registry`, `get_recipes`, `list_mods`, `get_world_info` and `get_advancements`.
 
@@ -173,7 +178,7 @@ The companion bot runs in `<game folder>/claudecompanion/bot` by default, so it 
 | `botAllowWeb` | `true` | Companion may use WebSearch and WebFetch |
 | `botTurnTimeoutSeconds` | `900` | One companion turn is cancelled after this long |
 | `botExtraInstructions` | empty | Extra instructions for the companion, for example a personality |
-| `botDefend` | `true` | Fight monsters that attack it or you, run from creepers |
+| `botDefend` | `true` | Fight monsters that attack it or you, run from creepers and Wardens, back off to heal when nearly dead without a weapon |
 | `botDigForPaths` | `true` | Dig through natural blocks on the way. Builds are never dug |
 | `botMaxPathNodes` | `40000` | Path search limit per leg |
 | `botSprint` | `true` | Sprint on long straight paths |
@@ -242,6 +247,8 @@ Every Minecraft version and loader is its own small Gradle project. They all com
 | `1.21.1/fabric/` | Fabric entry point, also used by Quilt, Fabric Loom 1.19 |
 
 ## Tested
+
+Version 1.2.2 was tested the same way on Forge 1.20.1. With a stone sword every hit was a critical hit (3 hits per zombie instead of 4), and two zombies and a skeleton that started about 20 blocks away were dead in about 6 seconds while the companion lost 4.5 health. It picked the sword over a wooden axe and a pickaxe. Nearly dead with no weapon it ran 17 blocks, ate, then came back and won with its fists. It hunted three cows up to 40 blocks away and picked up all the leather and beef. `explore` found a villager on a hill 58 blocks away and listed the biomes, animals and exposed ores on the way. `build` made 3 high walls around a 5 by 5 area and then the roof, 73 blocks, all checked in the world. `craft` with only 3 logs and no table nearby made a table, placed it, and crafted a wooden pickaxe. 1.21.1 shares this code and was built, not retested in game.
 
 Version 1.2.1 was tested on a Forge 47.4.28 dedicated server for Minecraft 1.20.1 with `tests/fakeclaude.py` standing in for `claude -p`, so every bot turn was a fixed list of tool calls. With a goal the companion walked 220 blocks over mountains with only `x` and `z` and stayed there. Without a goal it walked back. It stayed where it was told to stay, followed its owner 300 blocks across mountains and lakes, did not teleport when the owner went to the Nether, came back where it was after a server restart, and swam up from the bottom of deep water. `botTeleport=far` still teleports. The other loaders share this code and were built, not retested.
 
