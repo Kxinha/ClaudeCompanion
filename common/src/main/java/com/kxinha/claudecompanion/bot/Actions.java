@@ -173,13 +173,20 @@ final class Actions {
         private final Vec3 target;
         private final UUID follow;
         private final double range;
+        private final boolean anyHeight;
         private Vec3 goalAt;
 
         GoTo(Vec3 target, UUID follow, double range) {
+            this(target, follow, range, false);
+        }
+
+        /** anyHeight: only x and z matter, for far places where the ground height is unknown. */
+        GoTo(Vec3 target, UUID follow, double range, boolean anyHeight) {
             super("go_to");
             this.target = target;
             this.follow = follow;
             this.range = range;
+            this.anyHeight = anyHeight;
         }
 
         @Override
@@ -198,11 +205,12 @@ final class Actions {
                 }
             }
             if (goalAt == null || (follow != null && goalAt.distanceTo(t) > 2.5) || b.nav.state() == Nav.St.IDLE) {
-                b.nav.go(PathSearch.near(t.x, t.y, t.z, range), true);
+                b.nav.go(anyHeight ? PathSearch.nearXZ(t.x, t.z, range) : PathSearch.near(t.x, t.y, t.z, range), true);
                 goalAt = t;
             }
             Nav.St st = b.nav.tick(p);
-            status = String.format(Locale.ROOT, "%.0f blocks to go", p.position().distanceTo(t));
+            double left = anyHeight ? Math.hypot(t.x - p.getX(), t.z - p.getZ()) : p.position().distanceTo(t);
+            status = String.format(Locale.ROOT, "%.0f blocks to go", left);
             if (st == Nav.St.ARRIVED) ok("arrived, now at " + here(p));
             else if (st == Nav.St.FAILED) fail("could not get there (" + b.nav.error + "), stopped at " + here(p));
         }
@@ -214,6 +222,7 @@ final class Actions {
         private Vec3 goalAt;
         private int cooldown;
         private int fails;
+        private boolean toldLost;
 
         Follow(UUID target, double dist) {
             super("follow");
@@ -238,13 +247,26 @@ final class Actions {
                 b.nav.stop(p);
                 return;
             }
-            status = o.getGameProfile().getName();
+            String name = o.getGameProfile().getName();
+            status = name;
+            String tp = Config.botTeleport;
+            boolean far = tp.equals("far");
             if (o.level() != p.level()) {
-                if (Config.botTeleportToOwner) teleportNear(p, o);
+                b.nav.stop(p);
+                if (far || tp.equals("dimension")) {
+                    teleportNear(p, o);
+                } else {
+                    status = name + ", who is in another dimension, waiting here";
+                    if (!toldLost) {
+                        toldLost = true;
+                        b.session.event(name + " went to " + o.serverLevel().dimension().location()
+                                + ". You do not teleport, so you stay here unless you walk through a portal yourself.", false);
+                    }
+                }
                 return;
             }
             double d = p.distanceTo(o);
-            if (d > Config.botTeleportDistance && Config.botTeleportToOwner) {
+            if (far && d > Config.botTeleportDistance) {
                 b.nav.stop(p);
                 teleportNear(p, o);
                 return;
@@ -253,6 +275,7 @@ final class Actions {
                 if (b.nav.state() == Nav.St.WORKING) b.nav.stop(p);
                 Body.lookAt(p, o);
                 fails = 0;
+                toldLost = false;
                 return;
             }
             if (cooldown > 0) {
@@ -260,18 +283,28 @@ final class Actions {
                 return;
             }
             if (b.nav.state() != Nav.St.WORKING || goalAt == null || goalAt.distanceTo(o.position()) > 2.0) {
-                b.nav.go(PathSearch.near(o.getX(), o.getY(), o.getZ(), Math.max(1.5, dist - 0.5)), false);
+                // Walk around first; dig through natural blocks only when that found no way.
+                b.nav.go(PathSearch.near(o.getX(), o.getY(), o.getZ(), Math.max(1.5, dist - 0.5)), fails > 0);
                 goalAt = o.position();
             }
             Nav.St st = b.nav.tick(p);
             if (st == Nav.St.FAILED) {
                 cooldown = 30;
-                if (++fails >= 3 && Config.botTeleportToOwner && d > 10 && o.onGround()) {
+                if (++fails >= 3 && far && d > 10 && o.onGround()) {
                     teleportNear(p, o);
                     fails = 0;
+                } else if (fails >= 3) {
+                    // Keep trying now and then, it may open up when they move, without burning server time.
+                    cooldown = 200;
+                    if (!toldLost) {
+                        toldLost = true;
+                        b.session.event("Could not find a way to walk to " + name + " (" + b.nav.error + "), " + Math.round(d)
+                                + " blocks away. Still trying every few seconds.", false);
+                    }
                 }
             } else if (st == Nav.St.ARRIVED) {
                 b.nav.stop(p);
+                fails = 0;
             }
         }
     }

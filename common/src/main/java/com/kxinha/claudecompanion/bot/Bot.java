@@ -36,6 +36,9 @@ public final class Bot {
     volatile Action action;
     private final List<Action> finished = new ArrayList<>();
     private Actions.Follow idleFollow;
+    /** Last time an action of its own (anything but following) was running. */
+    private volatile long lastOwnActionMs;
+    private static final long BACK_TO_OWNER_DELAY_MS = 15_000;
 
     // Reflex state
     private UUID fightTarget;
@@ -159,6 +162,7 @@ public final class Bot {
         reportFinished();
         try {
             brain(p);
+            keepAir(p);
         } catch (RuntimeException e) {
             ClaudeCompanion.LOG.warn("Claude Companion bot tick failed", e);
             Action a = action;
@@ -253,16 +257,38 @@ public final class Bot {
         if (Config.botDefend && canPause && defend(p)) return;
 
         if (a != null) {
+            if (!(a instanceof Actions.Follow)) lastOwnActionMs = System.currentTimeMillis();
             a.ticks++;
             a.tick(this, p);
             return;
         }
-        if (rec.follow) {
+        if (followsWhenIdle()) {
             if (idleFollow == null) idleFollow = new Actions.Follow(rec.owner, Config.botFollowDistance);
             idleFollow.tick(this, p);
-        } else if (p.isInWater() && p.isEyeInFluid(FluidTags.WATER)) {
-            p.setJumping(true);
+        } else if (nav.state() == Nav.St.WORKING) {
+            nav.stop(p);
         }
+    }
+
+    /**
+     * Walks back to the owner only when it has nothing of its own going on: no active goal, and not in the middle of a
+     * plan (a turn that already did something, or a short pause after its last action). Otherwise it stays where its
+     * own actions took it, however far. An explicit follow is a real action and is not affected.
+     */
+    boolean followsWhenIdle() {
+        if (!rec.follow) return false;
+        if (rec.goalActive && !rec.goal.isBlank()) return false;
+        long last = lastOwnActionMs;
+        long turn = session.turnStartedAt();
+        if (turn != 0 && last >= turn) return false;
+        return System.currentTimeMillis() - last >= BACK_TO_OWNER_DELAY_MS;
+    }
+
+    /** Swims up when idle under water, and during actions once half the air is gone. */
+    private void keepAir(ServerPlayer p) {
+        if (!p.isEyeInFluid(FluidTags.WATER)) return;
+        boolean busy = action != null || reflexEat != null || nav.state() == Nav.St.WORKING;
+        if (!busy || p.getAirSupply() < p.getMaxAirSupply() / 2) p.setJumping(true);
     }
 
     private boolean wantsFood(ServerPlayer p) {
@@ -399,7 +425,11 @@ public final class Bot {
                 "[You: %s at %s in %s, health %.0f/20, food %d/20, xp level %d, holding %s, %d free slots, %s. %s. Time %d (%s), day %d.]",
                 rec.name, Actions.here(p), p.serverLevel().dimension().location(), p.getHealth(), p.getFoodData().getFoodLevel(),
                 p.experienceLevel, held.isEmpty() ? "nothing" : held.getCount() + " " + Inv.id(held.getItem()).replace("minecraft:", ""),
-                Inv.freeSlots(p), a != null && !a.done() ? "doing " + a.describe() : rec.follow ? "following " + rec.ownerName : "idle, staying put",
+                Inv.freeSlots(p), a != null && !a.done() ? "doing " + a.describe()
+                        : followsWhenIdle() ? "following " + rec.ownerName + " because you have nothing else to do"
+                        : rec.follow && rec.goalActive && !rec.goal.isBlank() ? "idle, staying here while you work on your goal (call follow to go with " + rec.ownerName + ")"
+                        : rec.follow ? "idle, staying here for now, you walk back to " + rec.ownerName + " a few seconds after your turn ends"
+                        : "idle, staying put",
                 ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000);
     }
 }

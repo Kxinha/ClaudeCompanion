@@ -35,12 +35,13 @@ public final class BotTools {
         a.add(tool("status", "Your full state: position, health, food, armor, effects, current action, goal, notes, owner position.", props()));
         a.add(tool("chat", "Say something in public chat as yourself. Keep it short.",
                 props("text", "string", "What to say."), "text"));
-        a.add(tool("go_to", "Walk (digging and swimming if needed) to coordinates, to a player, or to the nearest entity of a type.",
-                props("x", "number", "X", "y", "number", "Y", "z", "number", "Z",
+        a.add(tool("go_to", "Walk (digging and swimming if needed) to coordinates, to a player, or to the nearest entity of a type. "
+                        + "There is no distance limit: far trips go leg by leg as chunks load, and keep going in the background.",
+                props("x", "number", "X", "y", "number", "Y. Leave it out for far places or when you do not know the ground height there.", "z", "number", "Z",
                         "player", "string", "Player name to walk to instead of coordinates.",
                         "entity", "string", "Entity type or name to walk to, for example cow or minecraft:villager.",
                         "range", "number", "How close is close enough, default 1.5 (2.5 for players and entities).")));
-        a.add(tool("follow", "Follow a player (default your owner) and keep following when idle. Also stops the current action.",
+        a.add(tool("follow", "Walk behind a player (default your owner) until you start another action or call stop. Replaces the current action.",
                 props("player", "string", "Player name, default your owner.")));
         a.add(tool("stop", "Stop the current action. stay true also stops following, so you wait where you are.",
                 props("stay", "boolean", "Stay in place afterwards instead of following.")));
@@ -142,7 +143,7 @@ public final class BotTools {
                 default -> {
                     Object r = onServer(b, () -> start(b, name, a));
                     if (r instanceof Action act) {
-                        if (act.endless()) yield text("Started " + act.kind + ".", false);
+                        if (act.endless()) yield text("Started " + act.describe() + ". You walk behind them (never teleport) until you start another action or call stop.", false);
                         yield await(b, act, BLOCK_SECONDS);
                     }
                     if (r instanceof Err e) yield text(e.msg, true);
@@ -211,17 +212,21 @@ public final class BotTools {
                     b.setFollow(false);
                     return "Stopped. Staying here.";
                 }
-                return "Stopped." + (rec.follow ? " Following " + rec.ownerName + " when idle." : "");
+                if (!rec.follow) return "Stopped.";
+                if (rec.goalActive && !rec.goal.isBlank()) return "Stopped. You stay here while the goal is active, call follow to go with " + rec.ownerName + ".";
+                return "Stopped. A few seconds after this turn you walk back to " + rec.ownerName + ", use stay true to remain here.";
             }
             case "follow" -> {
                 String who = str(a, "player", "");
+                ServerPlayer t;
                 if (who.isEmpty() || who.equalsIgnoreCase(rec.ownerName)) {
-                    b.stopCurrent(p, "following");
+                    t = b.owner();
+                    if (t == null) return new Err(rec.ownerName + " is not online.");
                     b.setFollow(true);
-                    return "Following " + rec.ownerName + ".";
+                } else {
+                    t = b.server.getPlayerList().getPlayerByName(who);
+                    if (t == null) return new Err(who + " is not online.");
                 }
-                ServerPlayer t = b.server.getPlayerList().getPlayerByName(who);
-                if (t == null) return new Err(who + " is not online.");
                 Action f = new Actions.Follow(t.getUUID(), com.kxinha.claudecompanion.Config.botFollowDistance);
                 b.start(f);
                 return f;
@@ -279,9 +284,10 @@ public final class BotTools {
                     if (best == null) return new Err("No " + ent + " within 64 blocks.");
                     return new Actions.GoTo(null, best.getUUID(), dbl(a, "range", 2.5));
                 }
-                if (!a.has("x") || !a.has("z")) return new Err("Give x, y, z, or player, or entity.");
-                double y = a.has("y") ? dbl(a, "y", p.getY()) : p.getY();
-                return new Actions.GoTo(new Vec3(dbl(a, "x", 0), y, dbl(a, "z", 0)), null, Math.max(0.5, dbl(a, "range", 1.5)));
+                if (!a.has("x") || !a.has("z")) return new Err("Give x and z (y optional), or player, or entity.");
+                boolean anyHeight = !a.has("y") || a.get("y").isJsonNull();
+                double y = anyHeight ? p.getY() : dbl(a, "y", p.getY());
+                return new Actions.GoTo(new Vec3(dbl(a, "x", 0), y, dbl(a, "z", 0)), null, Math.max(0.5, dbl(a, "range", 1.5)), anyHeight);
             }
             case "mine" -> {
                 String q = str(a, "block", "");

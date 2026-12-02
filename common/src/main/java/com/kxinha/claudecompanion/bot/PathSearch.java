@@ -202,7 +202,7 @@ final class PathSearch {
                     if (!w.feetOk(nx, ty, nz)) break;
                     if (w.standable(nx, ty, nz)) {
                         boolean wet = w.water(nx, ty, nz);
-                        if (k <= 3 || wet) offer(c, nx, ty, nz, 1 + k * 0.5 + danger(nx, ty, nz), wet ? SWIM : DOWN);
+                        if (k <= 3 || wet && w.deepStillWater(nx, ty, nz)) offer(c, nx, ty, nz, 1 + k * 0.5 + danger(nx, ty, nz), wet ? SWIM : DOWN);
                         break;
                     }
                 }
@@ -243,6 +243,21 @@ final class PathSearch {
             @Override public double h(int x, int y, int z) {
                 double dx = x + 0.5 - tx, dy = y - ty, dz = z + 0.5 - tz;
                 return Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) - r);
+            }
+        };
+    }
+
+    /** Any height within r blocks horizontally, for far places where the ground height is not known yet. */
+    static Goal nearXZ(double tx, double tz, double r) {
+        return new Goal() {
+            @Override public boolean reached(int x, int y, int z) {
+                double dx = x + 0.5 - tx, dz = z + 0.5 - tz;
+                return dx * dx + dz * dz <= r * r;
+            }
+
+            @Override public double h(int x, int y, int z) {
+                double dx = x + 0.5 - tx, dz = z + 0.5 - tz;
+                return Math.max(0, Math.sqrt(dx * dx + dz * dz) - r);
             }
         };
     }

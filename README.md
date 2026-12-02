@@ -89,7 +89,7 @@ Claude replies in the language you write in.
 | `/claude bot effort <low, medium, high, xhigh, max, default>` | Picks its reasoning effort, saved to the config |
 | `/claude bot status` | Where it is, what it is doing, its goal and whether it is thinking |
 | `/claude bot stop` | Stops what it is doing and pauses the goal |
-| `/claude bot follow`, `stay` | Follow you when idle, or wait where it is |
+| `/claude bot follow`, `stay` | Walk behind you now, or wait where it is |
 | `/claude bot new` | Fresh conversation for the bot (its notes and memory stay) |
 
 All of these show up with tab completion.
@@ -98,13 +98,15 @@ All of these show up with tab completion.
 
 **Playing.** The companion has no commands and no cheats. Everything comes from its own hands: it finds a path (digging through natural blocks and swimming when needed, never through builds), mines with the best tool it has and picks up the drops, crafts at a crafting table (placing one if it carries one), smelts in furnaces, opens chests, places and breaks blocks, uses items, beds, doors and buttons, feeds and breeds animals, and hunts mobs. By reflex it fights monsters that go after it or you, runs from creepers, eats when hungry and puts on better armor. When you sleep it takes a short nap out of the world so the night can be skipped.
 
+**Moving.** It never teleports. It walks, swims and digs everywhere like a player, with no distance limit: long trips are walked leg by leg as chunks load. With a goal it goes wherever the goal needs and stays there between steps. Without a goal it walks back to you a few seconds after it finishes something, unless you told it to stay. `/claude spawn` is the only way to pull it next to you on purpose.
+
 **Goals.** With a goal it keeps working without asking, step by step, and checks `get_advancements` for what is still missing. Long actions run in the background while Claude waits, so it does not think while it walks or mines. When it finishes it tells you and stops. There is no turn limit. It only rests when it has nothing to do, while an action runs, or after errors.
 
 **Modpacks.** It reads the registry, recipes and installed mods of your pack, mines modded ores by tag (`#c:ores/tin`) and crafts modded recipes like any other. Machines with their own interfaces may need `use_block` and chests may need you.
 
 **Cost.** Every turn uses your Claude plan like a message in the terminal, and a goal can mean many turns. `sonnet` or `haiku` with `low` or `medium` effort is plenty for playing and is the default (`sonnet`, `low`). `/claude bot stop` or `/claude goal pause` stops it from using more.
 
-**Saved.** The companion is saved per world in `<world>/claudecompanion/bots.json`. It leaves when you leave and comes back next to you when you join again.
+**Saved.** The companion is saved per world in `<world>/claudecompanion/bots.json`. It leaves when you leave and comes back where it was when you join again (only the very first spawn puts it next to you).
 
 The companion's tools:
 
@@ -112,7 +114,7 @@ The companion's tools:
 |---|---|
 | `status` | Its health, food, armor, effects, inventory, current action, goal and notes |
 | `chat` | Says something in public chat |
-| `go_to`, `follow`, `stop` | Walks to coordinates, a player or a mob, follows someone, stops |
+| `go_to`, `follow`, `stop` | Walks to coordinates (any distance, `y` optional), a player or a mob, follows someone, stops |
 | `mine`, `collect_items`, `break_block`, `place_block` | Gets and places blocks, picks up items |
 | `craft`, `smelt` | Crafts (also the planks and sticks a recipe needs), smelts and cooks |
 | `attack`, `eat`, `equip`, `give` | Fights, eats, equips, gives or drops items |
@@ -175,8 +177,8 @@ The companion bot runs in `<game folder>/claudecompanion/bot` by default, so it 
 | `botDigForPaths` | `true` | Dig through natural blocks on the way. Builds are never dug |
 | `botMaxPathNodes` | `40000` | Path search limit per leg |
 | `botSprint` | `true` | Sprint on long straight paths |
-| `botTeleportToOwner` | `true` | While following, teleport to you when far away or in another dimension, like a tamed wolf |
-| `botTeleportDistance` | `48` | Distance that triggers that teleport |
+| `botTeleport` | `never` | `never` always walks. `dimension` teleports to you only when you are in another dimension. `far` also teleports while following when it is farther than `botTeleportDistance`, like a tamed wolf |
+| `botTeleportDistance` | `48` | Distance for `botTeleport=far` |
 | `botFollowDistance` | `3` | How close it stays when following |
 
 ## Security
@@ -240,6 +242,8 @@ Every Minecraft version and loader is its own small Gradle project. They all com
 | `1.21.1/fabric/` | Fabric entry point, also used by Quilt, Fabric Loom 1.19 |
 
 ## Tested
+
+Version 1.2.1 was tested on a Forge 47.4.28 dedicated server for Minecraft 1.20.1 with `tests/fakeclaude.py` standing in for `claude -p`, so every bot turn was a fixed list of tool calls. With a goal the companion walked 220 blocks over mountains with only `x` and `z` and stayed there. Without a goal it walked back. It stayed where it was told to stay, followed its owner 300 blocks across mountains and lakes, did not teleport when the owner went to the Nether, came back where it was after a server restart, and swam up from the bottom of deep water. `botTeleport=far` still teleports. The other loaders share this code and were built, not retested.
 
 Version 1.2.0 was started on a real dedicated server for each loader below. A test client joined, spawned the companion, asked it in chat for logs and a crafting table, which it gathered and crafted, the guide answered `@claude` privately, and the companion died, respawned, left with its owner and came back.
 
