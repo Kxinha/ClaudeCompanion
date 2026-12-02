@@ -11,16 +11,17 @@ import com.kxinha.claudecompanion.ClaudeCompanion;
 import com.kxinha.claudecompanion.Config;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.FluidTags;
-import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.animal.IronGolem;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.warden.Warden;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 
@@ -43,9 +44,14 @@ public final class Bot {
     // Reflex state
     private UUID fightTarget;
     private int fightTicks;
+    private final Fight.Chase fightChase = new Fight.Chase();
+    /** Mobs it gave up on (could not reach or took too long), until this tick. */
+    private final java.util.Map<UUID, Integer> ignoreUntil = new java.util.HashMap<>();
     private Action reflexEat;
     private int fleeTicks;
     private Vec3 fleeFrom;
+    private int fleeRounds;
+    private long lastFleeWarn;
 
     private int deadTicks = -1;
     private float lastHealth = -1;
@@ -235,7 +241,7 @@ public final class Bot {
         Action a = action;
         boolean canPause = a == null || a.interruptible();
 
-        if (reflexEat == null && canPause && wantsFood(p)) {
+        if (reflexEat == null && canPause && !inMelee(p) && wantsFood(p)) {
             if (Actions.Eat.bestFood(p, null, p.getFoodData().getFoodLevel() <= 6) >= 0) {
                 if (a != null) nav.stop(p);
                 reflexEat = new Actions.Eat(null);
@@ -319,16 +325,23 @@ public final class Bot {
         advancements = now;
     }
 
-    /** Fights monsters that target the bot or its owner, runs from creepers about to blow. True while busy. */
+    /** Busy running away, or the mob it fights is close: no time to stop and eat. */
+    private boolean inMelee(ServerPlayer p) {
+        if (fleeTicks > 0) return true;
+        Entity t = fightTarget == null ? null : Actions.entity(p, fightTarget);
+        return t != null && t.isAlive() && t.distanceTo(p) < 6;
+    }
+
+    /**
+     * Fights monsters that target the bot or its owner, the mob that just hurt it (skeletons shoot from far), and
+     * monsters the owner is fighting. Runs from creepers about to blow, and backs off when nearly dead without a
+     * weapon so the eating reflex can heal it. True while busy.
+     */
     private boolean defend(ServerPlayer p) {
         ServerPlayer o = owner();
         if (fleeTicks > 0 && fleeFrom != null) {
             fleeTicks--;
-            Vec3 away = p.position().subtract(fleeFrom);
-            Body.face(p, p.getX() + away.x, p.getZ() + away.z);
-            p.zza = 1;
-            p.setSprinting(true);
-            if (p.horizontalCollision || p.isInWater()) p.setJumping(true);
+            if (!runFrom(p, fleeFrom, o)) fleeTicks = 0;
             return true;
         }
         for (Creeper c : p.serverLevel().getEntitiesOfClass(Creeper.class, p.getBoundingBox().inflate(5))) {
@@ -340,62 +353,115 @@ public final class Bot {
                 return true;
             }
         }
+        for (Warden w : p.serverLevel().getEntitiesOfClass(Warden.class, p.getBoundingBox().inflate(16), LivingEntity::isAlive)) {
+            // Nobody wins that in melee.
+            nav.stop(p);
+            fleeFrom = w.position();
+            fleeTicks = 60;
+            fightTarget = null;
+            if (System.currentTimeMillis() - lastFleeWarn > 30_000) {
+                lastFleeWarn = System.currentTimeMillis();
+                session.event("Running from a Warden at " + Actions.fmt(w.blockPosition()) + ", it cannot be beaten in melee. Stay quiet and away.", true);
+            }
+            return true;
+        }
+        ignoreUntil.values().removeIf(until -> until <= tickCount);
         LivingEntity t = fightTarget == null ? null : (LivingEntity) Actions.entity(p, fightTarget);
-        if (t != null && (!t.isAlive() || t.distanceTo(p) > 16 || fightTicks > 400)) {
-            if (!t.isAlive()) session.event("Killed a " + t.getName().getString() + " that attacked us.", false);
+        if (t != null && (!t.isAlive() || t.level() != p.level() || t.distanceTo(p) > 24 || fightTicks > 600)) {
+            if (!t.isAlive()) {
+                session.event("Killed a " + t.getName().getString() + " that attacked us.", false);
+                fleeRounds = 0;
+            } else {
+                ignoreUntil.put(t.getUUID(), tickCount + 200);
+            }
             t = null;
             fightTarget = null;
             nav.stop(p);
         }
+        int threats = 0;
         if (t == null) {
             LivingEntity best = null;
-            for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(8),
-                    m -> m.isAlive() && m instanceof Enemy && !(m instanceof Creeper))) {
-                LivingEntity tg = m.getTarget();
-                boolean threat = tg == p || o != null && tg == o || p.getLastHurtByMob() == m;
-                if (!threat) continue;
+            for (LivingEntity m : threats(p, o)) {
+                threats++;
                 if (best == null || m.distanceTo(p) < best.distanceTo(p)) best = m;
             }
-            if (best == null) return false;
+            if (best == null) {
+                fleeRounds = 0;
+                return false;
+            }
             fightTarget = best.getUUID();
             fightTicks = 0;
+            fightChase.reset();
             t = best;
             nav.stop(p);
+        } else if (p.getHealth() <= 6) {
+            threats = threats(p, o).size();
+        }
+        // Nearly dead with only fists, or outnumbered: back off and heal, but fight when cornered.
+        if (p.getHealth() <= 6 && fleeRounds < 3 && (Fight.weaponName(p) == null || threats >= 2)) {
+            fleeRounds++;
+            fleeFrom = t.position();
+            fleeTicks = 60;
+            nav.stop(p);
+            if (System.currentTimeMillis() - lastFleeWarn > 30_000) {
+                lastFleeWarn = System.currentTimeMillis();
+                session.event(String.format(Locale.ROOT, "Backing off from a %s, health %.0f/20%s.", t.getName().getString(), p.getHealth(),
+                        Fight.weaponName(p) == null ? " and no weapon. Get a sword (stone is cheap) and some food" : ", too many of them"), true);
+            }
+            return true;
         }
         fightTicks++;
-        holdWeapon(p);
-        double d = p.distanceTo(t);
-        Body.lookAt(p, t);
-        if (d > 2.8) {
-            if (nav.state() != Nav.St.WORKING || fightTicks % 20 == 0) nav.go(PathSearch.near(t.getX(), t.getY(), t.getZ(), 1.8), false);
-            nav.tick(p);
-            Body.lookAt(p, t);
-        } else {
+        if (!Fight.tick(this, p, t, fightChase, false)) {
+            ignoreUntil.put(t.getUUID(), tickCount + 200);
+            fightTarget = null;
             nav.stop(p);
-            p.zza = d > 2.2 ? 0.5f : 0f;
-            if (p.getAttackStrengthScale(0.5f) >= 0.95f && p.hasLineOfSight(t)) {
-                p.attack(t);
-                p.swing(InteractionHand.MAIN_HAND, true);
-            }
+            return false;
         }
         return true;
     }
 
-    static void holdWeapon(ServerPlayer p) {
-        int best = -1;
-        double bestDmg = 0;
-        for (int i = 0; i < 36; i++) {
-            ItemStack s = p.getInventory().getItem(i);
-            if (s.isEmpty()) continue;
-            double d = BotCompat.attackDamage(s);
-            String id = BuiltInRegistries.ITEM.getKey(s.getItem()).getPath();
-            if (id.contains("sword")) d += 0.5;
-            if (d > bestDmg) {
-                bestDmg = d;
-                best = i;
-            }
+    /** Mobs worth fighting right now. */
+    private List<LivingEntity> threats(ServerPlayer p, ServerPlayer o) {
+        LivingEntity hurtBy = p.getLastHurtByMob();
+        LivingEntity ownerHit = o != null && o.level() == p.level() && o.tickCount - o.getLastHurtMobTimestamp() < 100 ? o.getLastHurtMob() : null;
+        List<LivingEntity> out = new ArrayList<>();
+        for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(24),
+                m -> m.isAlive() && !(m instanceof Creeper) && !ignoreUntil.containsKey(m.getUUID()))) {
+            if (!Actions.attackable(this, m, p) || m instanceof IronGolem) continue;
+            double d = m.distanceTo(p);
+            LivingEntity tg = m.getTarget();
+            boolean threat = d <= 16 && (tg == p || tg != null && tg == o && m instanceof Enemy)
+                    || m == hurtBy
+                    || m == ownerHit && m instanceof Enemy && d <= 16;
+            if (threat) out.add(m);
         }
-        if (best >= 0 && best != p.getInventory().selected) Inv.select(p, best);
+        return out;
+    }
+
+    /** Runs away from a spot, towards the owner when that is away too, around holes and lava. False when cornered. */
+    private boolean runFrom(ServerPlayer p, Vec3 from, ServerPlayer o) {
+        Vec3 away = p.position().subtract(from);
+        double ax = away.x, az = away.z;
+        if (Math.hypot(ax, az) < 0.1) {
+            ax = -Math.sin(Math.toRadians(p.getYRot()));
+            az = Math.cos(Math.toRadians(p.getYRot()));
+        }
+        List<double[]> dirs = new ArrayList<>();
+        if (o != null && o.level() == p.level() && o.distanceTo(p) > 4 && o.distanceTo(p) < 48) {
+            double ox = o.getX() - p.getX(), oz = o.getZ() - p.getZ();
+            if (ox * ax + oz * az > 0) dirs.add(new double[]{ox, oz});
+        }
+        double base = Math.atan2(az, ax);
+        for (double turn : new double[]{0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8}) dirs.add(new double[]{Math.cos(base + turn), Math.sin(base + turn)});
+        for (double[] d : dirs) {
+            if (!Fight.safeAhead(p, d[0], d[1], 3)) continue;
+            Body.face(p, p.getX() + d[0], p.getZ() + d[1]);
+            p.zza = 1;
+            p.setSprinting(p.getFoodData().getFoodLevel() > 6);
+            if (p.horizontalCollision || p.isInWater()) p.setJumping(true);
+            return true;
+        }
+        return false;
     }
 
     private void physics(ServerPlayer p) {
@@ -414,6 +480,7 @@ public final class Bot {
         ServerPlayer p = player();
         if (p == null) return "[" + rec.name + " is not in the world right now]";
         ItemStack held = p.getMainHandItem();
+        String weapon = Fight.weaponName(p);
         Action a = action;
         ServerPlayer o = owner();
         String ownerText;
@@ -422,9 +489,10 @@ public final class Bot {
         else ownerText = String.format(Locale.ROOT, "%s is %.0f blocks away at %s", rec.ownerName, p.distanceTo(o), Actions.fmt(o.blockPosition()));
         long time = p.serverLevel().getDayTime();
         return String.format(Locale.ROOT,
-                "[You: %s at %s in %s, health %.0f/20, food %d/20, xp level %d, holding %s, %d free slots, %s. %s. Time %d (%s), day %d.]",
+                "[You: %s at %s in %s, health %.0f/20, food %d/20, xp level %d, holding %s, %s, %d free slots, %s. %s. Time %d (%s), day %d.]",
                 rec.name, Actions.here(p), p.serverLevel().dimension().location(), p.getHealth(), p.getFoodData().getFoodLevel(),
                 p.experienceLevel, held.isEmpty() ? "nothing" : held.getCount() + " " + Inv.id(held.getItem()).replace("minecraft:", ""),
+                weapon == null ? "NO WEAPON (fists are very slow, craft a sword soon)" : "best weapon " + weapon,
                 Inv.freeSlots(p), a != null && !a.done() ? "doing " + a.describe()
                         : followsWhenIdle() ? "following " + rec.ownerName + " because you have nothing else to do"
                         : rec.follow && rec.goalActive && !rec.goal.isBlank() ? "idle, staying here while you work on your goal (call follow to go with " + rec.ownerName + ")"

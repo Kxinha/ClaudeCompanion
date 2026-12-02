@@ -144,7 +144,7 @@ public final class Config {
         entry(b, "botExtraInstructions", botExtraInstructions,
                 "Extra text added to the bot's instructions, for example a personality or house rules.");
         entry(b, "botDefend", String.valueOf(botDefend),
-                "Fight monsters that attack the bot or its owner, and run from creepers.");
+                "Fight monsters that attack the bot or its owner, run from creepers and Wardens, and back off to heal when nearly dead without a weapon.");
         entry(b, "botDigForPaths", String.valueOf(botDigForPaths),
                 "Allow digging through natural blocks when walking somewhere. Player builds are never dug through.");
         entry(b, "botMaxPathNodes", String.valueOf(botMaxPathNodes),

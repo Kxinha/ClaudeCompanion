@@ -65,9 +65,22 @@ public final class BotTools {
                 props("item", "string", "Block item to place.", "x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z"), "item"));
         a.add(tool("break_block", "Break the block at coordinates (walks there first).",
                 props("x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z"), "x", "y", "z"));
-        a.add(tool("attack", "Hunt and kill mobs: walks to them and attacks with your best weapon. Never attacks players or tamed pets.",
+        a.add(tool("attack", "Hunt and kill mobs within 64 blocks. Holds your best weapon (a sword or axe kills several times faster than fists), "
+                        + "runs straight at them and jumps for critical hits. Never attacks players or tamed pets.",
                 props("target", "string", "Entity type or name, or hostile for any monster.",
                         "count", "integer", "How many to kill, default 1."), "target"));
+        a.add(tool("explore", "Walk in a direction to see new land, and stop early when you find what you look for. "
+                        + "Use it when mine, attack or go_to find nothing nearby. Reports biomes, mobs and ores seen on the way.",
+                props("direction", "string", "north, south, east, west, northeast, northwest, southeast, southwest, or any. Default any.",
+                        "distance", "integer", "How far to walk, default 128, max 1500.",
+                        "looking_for", "string", "Optional block or entity to find, for example cow, village, oak_log, iron_ore, #minecraft:logs.")));
+        a.add(tool("build", "Place many blocks of one kind in a box between two corners, layer by layer from the bottom. "
+                        + "Good for walls, floors, roofs, pillars and shelters. Skips spots that already have a block.",
+                props("item", "string", "Block item to place, for example cobblestone or oak_planks.",
+                        "x1", "integer", "First corner X", "y1", "integer", "First corner Y", "z1", "integer", "First corner Z",
+                        "x2", "integer", "Second corner X", "y2", "integer", "Second corner Y", "z2", "integer", "Second corner Z",
+                        "mode", "string", "fill (every block, default), hollow (closed shell), walls (four sides only), floor (bottom layer) or roof (top layer). At most 512 blocks."),
+                "item", "x1", "y1", "z1", "x2", "y2", "z2"));
         a.add(tool("eat", "Eat food from your inventory now. You also eat by yourself when hungry.",
                 props("item", "string", "Food to eat, default the best one.")));
         a.add(tool("equip", "Hold an item in your main hand or offhand, or wear armor.",
@@ -90,7 +103,7 @@ public final class BotTools {
                         "item", "string", "Item filter for deposit or withdraw. Empty means everything.",
                         "count", "integer", "How many items, default all."), "x", "y", "z"));
         a.add(tool("wait", "Wait for the current action to finish, for news, or just for time to pass. Returns early on chat messages.",
-                props("seconds", "integer", "1 to 120, default 30.")));
+                props("seconds", "integer", "1 to 50, default 30.")));
         a.add(tool("set_goal", "Set or change your own long term goal. It stays active across turns until finished.",
                 props("goal", "string", "The goal."), "goal"));
         a.add(tool("finish_goal", "Mark the current goal as done (or impossible) and stop working on it.",
@@ -103,7 +116,7 @@ public final class BotTools {
     public static boolean handles(String name) {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
-                    "attack", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
+                    "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
                     "finish_goal", "set_notes" -> true;
             default -> false;
         };
@@ -132,7 +145,8 @@ public final class BotTools {
         if (b == null) return text("You are not in the world right now.", true);
         try {
             return switch (name) {
-                case "wait" -> waitFor(b, clamp(integer(a, "seconds", 30), 1, 120));
+                // Tool calls time out after about a minute on the Claude side, so waits stay under that.
+                case "wait" -> waitFor(b, clamp(integer(a, "seconds", 30), 1, 50));
                 case "chat" -> {
                     String t = str(a, "text", "").trim();
                     if (t.isEmpty()) yield text("text is empty", true);
@@ -281,7 +295,7 @@ public final class BotTools {
                     for (Entity e : p.serverLevel().getEntities(p, p.getBoundingBox().inflate(64), e -> e.isAlive() && f.test(e))) {
                         if (best == null || e.distanceTo(p) < best.distanceTo(p)) best = e;
                     }
-                    if (best == null) return new Err("No " + ent + " within 64 blocks.");
+                    if (best == null) return new Err("No " + ent + " within 64 blocks. Use explore with looking_for " + ent + " to search farther.");
                     return new Actions.GoTo(null, best.getUUID(), dbl(a, "range", 2.5));
                 }
                 if (!a.has("x") || !a.has("z")) return new Err("Give x and z (y optional), or player, or entity.");
@@ -336,6 +350,23 @@ public final class BotTools {
                 String q = str(a, "target", "hostile");
                 return new Actions.Attack(Actions.entityFilter(q), q, clamp(integer(a, "count", 1), 1, 64), null);
             }
+            case "explore" -> {
+                return explore(p, a);
+            }
+            case "build" -> {
+                String q = str(a, "item", "");
+                Predicate<ItemStack> f = Inv.itemFilter(q);
+                if (q.isBlank() || Inv.find(p, f) < 0) return new Err("You have no " + q + ".");
+                String mode = str(a, "mode", "fill").toLowerCase(Locale.ROOT);
+                if (!Set.of("fill", "hollow", "walls", "floor", "roof").contains(mode)) return new Err("mode must be fill, hollow, walls, floor or roof.");
+                for (String k : new String[]{"x1", "y1", "z1", "x2", "y2", "z2"}) if (!a.has(k)) return new Err("Give both corners, x1 y1 z1 and x2 y2 z2.");
+                BlockPos c1 = new BlockPos(integer(a, "x1", 0), integer(a, "y1", 0), integer(a, "z1", 0));
+                BlockPos c2 = new BlockPos(integer(a, "x2", 0), integer(a, "y2", 0), integer(a, "z2", 0));
+                if (Math.sqrt(c1.distSqr(p.blockPosition())) > 64 && Math.sqrt(c2.distSqr(p.blockPosition())) > 64) return new Err("That is more than 64 blocks away, go_to there first.");
+                java.util.List<BlockPos> spots = Actions.Build.shape(c1, c2, mode);
+                if (spots.size() > Actions.Build.MAX) return new Err("That is more than " + Actions.Build.MAX + " blocks, split it into smaller parts.");
+                return new Actions.Build(f, q, spots);
+            }
             case "eat" -> {
                 String q = str(a, "item", "");
                 return new Actions.Eat(q.isEmpty() ? null : Inv.itemFilter(q));
@@ -388,6 +419,53 @@ public final class BotTools {
                 return new Err("Unknown tool " + name);
             }
         }
+    }
+
+    private static final String[][] DIRS = {{"north", "0", "-1"}, {"south", "0", "1"}, {"east", "1", "0"}, {"west", "-1", "0"},
+            {"northeast", "1", "-1"}, {"northwest", "-1", "-1"}, {"southeast", "1", "1"}, {"southwest", "-1", "1"}};
+
+    private static Object explore(ServerPlayer p, JsonObject a) {
+        String dir = str(a, "direction", "any").toLowerCase(Locale.ROOT).replace(" ", "").replace("_", "").replace("-", "");
+        String[] d = null;
+        for (String[] x : DIRS) {
+            // north or n, northeast or ne
+            String abbr = x[0].length() > 5 ? "" + x[0].charAt(0) + x[0].charAt(5) : x[0].substring(0, 1);
+            if (x[0].equals(dir) || abbr.equals(dir)) d = x;
+        }
+        if (d == null) {
+            if (!dir.isEmpty() && !dir.equals("any") && !dir.equals("random")) return new Err("direction must be north, south, east, west, northeast, northwest, southeast, southwest or any.");
+            d = DIRS[p.getRandom().nextInt(DIRS.length)];
+        }
+        int dist = clamp(integer(a, "distance", 128), 16, 1500);
+        String q = str(a, "looking_for", "").trim();
+        Predicate<BlockState> blocks = null;
+        Predicate<Entity> entities = null;
+        if (!q.isEmpty()) {
+            String e = q.toLowerCase(Locale.ROOT).replace(' ', '_');
+            if (e.equals("village") || e.equals("villages")) e = "villager";
+            if (entityType(e)) {
+                entities = Actions.entityFilter(e);
+            } else {
+                blocks = Inv.blockFilter(q);
+                if (blocks == null || !anyBlock(blocks)) return new Err("Unknown block or entity " + q + ". Check the id with search_registry.");
+            }
+        }
+        return new Actions.Explore(Double.parseDouble(d[1]), Double.parseDouble(d[2]), d[0], dist, q.isEmpty() ? null : q, blocks, entities);
+    }
+
+    /** An entity type has this id or path. */
+    private static boolean entityType(String q) {
+        for (net.minecraft.resources.ResourceLocation rl : net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.keySet()) {
+            if (rl.toString().equals(q) || rl.getPath().equals(q)) return true;
+        }
+        return false;
+    }
+
+    private static boolean anyBlock(Predicate<BlockState> f) {
+        for (net.minecraft.world.level.block.Block bl : net.minecraft.core.registries.BuiltInRegistries.BLOCK) {
+            if (f.test(bl.defaultBlockState())) return true;
+        }
+        return false;
     }
 
     private static Object equip(ServerPlayer p, String q, String slot) {

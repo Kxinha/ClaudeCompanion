@@ -103,8 +103,17 @@ public final class BotCompat {
     }
 
     public static double attackDamage(ItemStack s) {
+        return mainHandBonus(s, Attributes.ATTACK_DAMAGE);
+    }
+
+    /** What the item adds to the attack speed (a sword is -2.4 on top of the base 4). */
+    public static double attackSpeed(ItemStack s) {
+        return mainHandBonus(s, Attributes.ATTACK_SPEED);
+    }
+
+    private static double mainHandBonus(ItemStack s, net.minecraft.world.entity.ai.attributes.Attribute a) {
         double d = 0;
-        for (AttributeModifier m : s.getAttributeModifiers(EquipmentSlot.MAINHAND).get(Attributes.ATTACK_DAMAGE)) {
+        for (AttributeModifier m : s.getAttributeModifiers(EquipmentSlot.MAINHAND).get(a)) {
             if (m.getOperation() == AttributeModifier.Operation.ADDITION) d += m.getAmount();
         }
         return d;
