@@ -171,6 +171,8 @@ final class Fight {
         boolean ranged;
         /** Running from a creeper to get room for the next shot. */
         boolean retreat;
+        /** Ticks of stepping back after a hit, so a melee mob cannot hit back while the swing recharges. */
+        int backoff;
 
         void reset() {
             goalAt = null;
@@ -179,6 +181,7 @@ final class Fight {
             navFails = 0;
             ranged = false;
             retreat = false;
+            backoff = 0;
         }
     }
 
@@ -247,6 +250,34 @@ final class Fight {
         if (t instanceof RangedAttackMob || t instanceof FlyingMob || t instanceof Blaze) return true;
         double dy = t.getY() - p.getY();
         return c.navFails > 0 || dy > 2.5 || dy < -4;
+    }
+
+    /**
+     * A creeper can be beaten with a sword like a player does it: sprint hit (the knockback stops the fuse), step back,
+     * repeat. Only healthy and armed, never in water.
+     */
+    static boolean meleeCreeper(ServerPlayer p) {
+        return weaponName(p) != null && p.getHealth() >= 14 && !p.isInWater();
+    }
+
+    /** A skeleton or similar is drawing a bow at it right now, with a clear shot. */
+    static net.minecraft.world.entity.Mob shooterAiming(ServerPlayer p) {
+        for (net.minecraft.world.entity.Mob m : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.Mob.class,
+                p.getBoundingBox().inflate(24), m -> m instanceof RangedAttackMob && m.isAlive() && m.getTarget() == p
+                        && m.isUsingItem() && m.distanceTo(p) > 5 && m.hasLineOfSight(p))) {
+            return m;
+        }
+        return null;
+    }
+
+    /** Sideways steps against arrows when there is no shield: an arrow aimed at where it stood misses. */
+    static void dodge(Bot b, ServerPlayer p, double dx, double dz) {
+        if (hasShield(p) || p.isInWater() || shooterAiming(p) == null) return;
+        if (b.tickCount % 24 == 0) b.strafeDir = -b.strafeDir;
+        // Strafe only where the side ground is safe.
+        double sx = -dz * b.strafeDir, sz = dx * b.strafeDir;
+        if (safeAhead(p, sx, sz, 1.5)) p.xxa = b.strafeDir;
+        else if (safeAhead(p, -sx, -sz, 1.5)) p.xxa = -b.strafeDir;
     }
 
     /** One tick with the bow: aim with drop and lead, draw to full power, shoot, and keep away from creepers. */
@@ -373,16 +404,35 @@ final class Fight {
             if (falling && strength >= 0.9f || !airborne && strength >= 0.95f && (!canCrit || c.readyTicks > 15)) {
                 // A player cannot swing while the shield is up.
                 if (blocking(p)) p.stopUsingItem();
-                p.setSprinting(false);
+                boolean creeper = t instanceof Creeper;
+                // Against creepers a sprint hit pushes them away (no critical, but the fuse stops); otherwise crit.
+                p.setSprinting(creeper);
                 p.attack(t);
                 p.swing(InteractionHand.MAIN_HAND, true);
+                p.setSprinting(false);
                 c.hits++;
                 c.readyTicks = 0;
+                // Hit and step back: a zombie cannot hit what is out of its reach while the swing recharges.
+                // With a shield it blocks instead. Not against shooters, they keep their distance anyway.
+                if (creeper) c.backoff = 14;
+                else if (!hasShield(p) && !(t instanceof RangedAttackMob)) c.backoff = 6;
             }
         }
 
         // Move
         boolean direct = sees && horiz <= 12 && dy > -2.5 && dy < 1.6 && safeAhead(p, dx, dz, Math.min(horiz, 3.0));
+        if (c.backoff > 0 && (direct || r <= REACH + 1.5)) {
+            c.backoff--;
+            if (b.nav.state() == Nav.St.WORKING) b.nav.stop(p);
+            Body.lookAt(p, t);
+            p.setSprinting(false);
+            // Backwards, only onto safe ground; a creeper that starts to hiss is handled by the flee reflex.
+            p.zza = safeAhead(p, -dx, -dz, 1.5) ? -1f : 0f;
+            if (p.zza == 0 && t instanceof Creeper) c.backoff = 0;
+            dodge(b, p, dx, dz);
+            guard(b, p, !(t instanceof Creeper) || incoming(b, p, t, true));
+            return true;
+        }
         if (direct || r <= REACH + 0.3) {
             if (b.nav.state() == Nav.St.WORKING) b.nav.stop(p);
             c.goalAt = null;
@@ -393,6 +443,7 @@ final class Fight {
             else if (p.horizontalCollision && p.onGround()) p.setJumping(true);
             // Jump a moment before the swing is ready, so the hit lands while falling.
             else if (canCrit && p.onGround() && r <= 3.6 && ticksLeft <= 6) p.setJumping(true);
+            dodge(b, p, dx, dz);
             // Shield up while the swing charges, down again just before the jump hit.
             guard(b, p, r <= REACH + 1.0 && ticksLeft > 7 || incoming(b, p, t, true));
             c.navFails = 0;
