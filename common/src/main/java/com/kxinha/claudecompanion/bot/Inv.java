@@ -247,4 +247,18 @@ final class Inv {
         }
         return changed;
     }
+
+    /** Moves a shield from the inventory to an empty off hand. True when it did. */
+    static boolean equipShield(ServerPlayer p) {
+        if (!p.getOffhandItem().isEmpty()) return false;
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = p.getInventory().getItem(i);
+            if (s.getItem() instanceof net.minecraft.world.item.ShieldItem) {
+                p.setItemSlot(EquipmentSlot.OFFHAND, s.copy());
+                p.getInventory().setItem(i, ItemStack.EMPTY);
+                return true;
+            }
+        }
+        return false;
+    }
 }

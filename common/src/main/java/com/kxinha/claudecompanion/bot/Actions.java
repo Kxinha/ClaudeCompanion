@@ -1258,7 +1258,9 @@ final class Actions {
 
         private String weaponText(ServerPlayer p) {
             String w = Fight.weaponName(p);
-            return w != null ? " Fought with " + w + "." : " Fought bare handed, a sword or axe kills several times faster.";
+            String bow = chase.shots > 0 ? " Shot " + chase.shots + " arrows." : "";
+            if (w == null && chase.hits == 0 && chase.shots > 0) return bow;
+            return (w != null ? " Fought with " + w + "." : " Fought bare handed, a sword or axe kills several times faster.") + bow;
         }
 
         @Override

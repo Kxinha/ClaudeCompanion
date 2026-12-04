@@ -412,6 +412,16 @@ final class BotSession {
         if (!r.goal.isBlank()) b.append("\n[Goal").append(r.goalActive ? "" : ", paused").append(": ").append(r.goal).append(']');
         else b.append("\n[No goal right now. Stay with ").append(r.ownerName).append(", chat, and help when asked.]");
         if (!r.notes.isBlank()) b.append("\n[Your notes: ").append(r.notes).append(']');
+        List<String> deaths;
+        synchronized (r) {
+            deaths = r.deaths == null || Config.botDeathMemory <= 0 ? List.of()
+                    : new ArrayList<>(r.deaths.subList(Math.max(0, r.deaths.size() - Config.botDeathMemory), r.deaths.size()));
+        }
+        if (!deaths.isEmpty()) {
+            b.append("\n[Your recent deaths, oldest first. Learn from them and do not repeat the mistake: ");
+            for (int i = 0; i < deaths.size(); i++) b.append(i == 0 ? "" : "; ").append(i + 1).append(") ").append(deaths.get(i));
+            b.append(']');
+        }
         if (!messages.isEmpty()) b.append("\n\nChat messages:\n").append(messages);
         if (!news.isEmpty()) b.append("\n\nEvents:\n").append(news);
         b.append("\n\n");

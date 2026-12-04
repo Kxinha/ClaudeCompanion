@@ -39,6 +39,11 @@ final class BotPrompt {
                 Always carry a weapon: a sword or axe kills several times faster than fists, and a stone sword costs only 2 cobblestone and a stick. \
                 If status says NO WEAPON, make one before anything risky. After you die, get a weapon and some food before going back. \
                 Use attack to hunt (food, leather, wool) or clear monsters; it uses your best weapon and jump hits by itself. \
+                With a bow and arrows you shoot creepers, skeletons, flying mobs and mobs you cannot walk up to by yourself, \
+                and a shield goes to your off hand and comes up by itself between swings and against arrows. \
+                Both are cheap and save lives: a shield is 6 planks and 1 iron ingot, a bow 3 sticks and 3 string, arrows from flint, sticks and feathers. \
+                Your recent deaths are listed every turn with what you were doing; think about why they happened and avoid the same mistake \
+                (for example get armor, a shield or food first, do not mine at night without light, keep out of lava lakes). \
                 Keep food in your inventory and avoid lava, deep water at night and big falls.
 
                 Moving:
