@@ -1433,6 +1433,58 @@ final class Actions {
         }
     }
 
+    /** Where the usual raw materials come from, keyed by a word in the item id. */
+    private static final String[][] SOURCES = {
+            {"iron_ingot", "iron ingots: mine iron_ore with a stone pickaxe or better, then smelt the raw_iron"},
+            {"iron_nugget", "iron nuggets: craft from an iron ingot"},
+            {"gold_ingot", "gold ingots: mine gold_ore with an iron pickaxe, then smelt the raw_gold"},
+            {"copper_ingot", "copper ingots: mine copper_ore with a stone pickaxe, then smelt the raw_copper"},
+            {"diamond", "diamonds: mine diamond_ore with an iron pickaxe, deep down around y -58 to 16, best near y -59"},
+            {"redstone", "redstone: mine redstone_ore with an iron pickaxe, deep underground"},
+            {"lapis", "lapis: mine lapis_ore with a stone pickaxe, underground"},
+            {"coal", "coal: mine coal_ore with any pickaxe, or smelt a log for charcoal"},
+            {"cobblestone", "cobblestone: mine stone with any pickaxe"},
+            {"string", "string: kill spiders (night or caves) or break cobwebs"},
+            {"feather", "feathers: kill chickens"},
+            {"leather", "leather: kill cows"},
+            {"wool", "wool: kill or shear sheep"},
+            {"bone", "bones: kill skeletons"},
+            {"gunpowder", "gunpowder: kill creepers, best with a bow"},
+            {"slime_ball", "slime balls: kill slimes in swamps at night or in slime chunks deep down"},
+            {"flint", "flint: break gravel, sometimes it drops flint"},
+            {"glass", "glass: smelt sand"},
+            {"paper", "paper: craft from 3 sugar_cane, it grows next to water"},
+            {"book", "books: 3 paper and 1 leather"},
+            {"sugar", "sugar: craft from sugar_cane"},
+            {"wheat", "wheat: break grass for seeds, plant them on farmland next to water"},
+            {"obsidian", "obsidian: pour water on lava source blocks, mine it with a diamond pickaxe"},
+            {"ender_pearl", "ender pearls: kill endermen or trade with cleric villagers"},
+            {"blaze_rod", "blaze rods: kill blazes in a nether fortress"},
+            {"clay_ball", "clay: break clay blocks at the bottom of rivers, lakes and swamps"},
+            {"brick", "bricks: smelt clay balls"},
+            {"sand", "sand: dig it on beaches, rivers and deserts"},
+            {"quartz", "quartz: mine nether_quartz_ore in the Nether"},
+            {"emerald", "emeralds: trade with villagers, or mine emerald_ore in mountains"},
+    };
+
+    /** Advice on getting what a failed craft is missing: chests it remembers first, then the usual source. */
+    static String sources(Bot b, ServerPlayer p, String msg) {
+        String low = msg.toLowerCase(Locale.ROOT);
+        int cut = low.indexOf("not enough materials");
+        if (cut < 0) cut = low.indexOf("more materials");
+        if (cut < 0) return "";
+        String miss = low.substring(cut);
+        List<String> tips = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String[] src : SOURCES) {
+            if (!miss.contains(src[0]) || !seen.add(src[0])) continue;
+            List<String> chests = b.chestsWith(p, src[0]);
+            tips.add(chests.isEmpty() ? src[1] : src[0] + " is in your " + chests.get(0));
+            if (tips.size() >= 3) break;
+        }
+        return tips.isEmpty() ? "" : ". Where to get it: " + String.join("; ", tips);
+    }
+
     static final class Craft extends Action {
         private final net.minecraft.world.item.Item item;
         private final int count;
@@ -1477,7 +1529,7 @@ final class Actions {
                 return;
             }
             if (!r.needsTable() || phase == 2 && atTable) {
-                fail(r.message());
+                fail(r.message() + sources(b, p, r.message()));
                 return;
             }
             table = nearestTable(p, 24);
