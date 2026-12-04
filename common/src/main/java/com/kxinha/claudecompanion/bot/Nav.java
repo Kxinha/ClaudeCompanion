@@ -240,6 +240,15 @@ final class Nav {
         }
         p.setSprinting(Config.botSprint && !water && p.getFoodData().getFoodLevel() > 6 && straightAhead() && horiz > 0.9);
 
+        if (n.move() == PathSearch.JUMP && !water) {
+            // Run at the edge and jump just before it, like a player.
+            int sx = Integer.signum(n.x() - prev.x()), sz = Integer.signum(n.z() - prev.z());
+            double along = (p.getX() - (prev.x() + 0.5)) * sx + (p.getZ() - (prev.z() + 0.5)) * sz;
+            p.setSprinting(Config.botSprint && p.getFoodData().getFoodLevel() > 6);
+            if (p.onGround() && along >= 0.25 && along < 1.1) p.setJumping(true);
+            if (p.onGround() && p.getY() < n.y() - 0.5) return replan(p, "missed a jump");
+        }
+
         double moved = Math.abs(p.getX() - lastX) + Math.abs(p.getY() - lastY) + Math.abs(p.getZ() - lastZ);
         lastX = p.getX();
         lastY = p.getY();
@@ -341,6 +350,10 @@ final class Nav {
             }
             case PathSearch.DIG_DOWN -> out.add(new BlockPos(n.x(), n.y(), n.z()));
             case PathSearch.PILLAR -> out.add(new BlockPos(n.x(), n.y() + 1, n.z()));
+            case PathSearch.JUMP -> {
+                out.add(new BlockPos(n.x(), n.y() + 1, n.z()));
+                out.add(new BlockPos(n.x(), n.y(), n.z()));
+            }
             case PathSearch.WALK, PathSearch.BRIDGE -> {
                 out.add(new BlockPos(n.x(), n.y() + 1, n.z()));
                 out.add(new BlockPos(n.x(), n.y(), n.z()));

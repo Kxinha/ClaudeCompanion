@@ -731,12 +731,19 @@ final class Actions {
         private final Predicate<ItemStack> item;
         private final String what;
         private final BlockPos pos;
+        /** Where to stand while placing, for blocks that face the player like beds. Null for anywhere close. */
+        private final BlockPos stand;
 
         Place(Predicate<ItemStack> item, String what, BlockPos pos) {
+            this(item, what, pos, null);
+        }
+
+        Place(Predicate<ItemStack> item, String what, BlockPos pos, BlockPos stand) {
             super("place_block");
             this.item = item;
             this.what = what;
             this.pos = pos;
+            this.stand = stand;
         }
 
         @Override
@@ -746,10 +753,12 @@ final class Actions {
                 return;
             }
             boolean inside = p.getBoundingBox().intersects(new AABB(pos));
-            if (Body.eyeDist(p, pos) > 4.5 || inside) {
+            boolean away = stand != null && Math.hypot(p.getX() - stand.getX() - 0.5, p.getZ() - stand.getZ() - 0.5) > 0.6;
+            if (Body.eyeDist(p, pos) > 4.5 || inside || away) {
                 if (b.nav.state() != Nav.St.WORKING) {
                     World w = new World(p.serverLevel());
-                    PathSearch.Goal near = PathSearch.near(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 3.2);
+                    PathSearch.Goal near = stand != null ? PathSearch.near(stand.getX() + 0.5, stand.getY(), stand.getZ() + 0.5, 0.5)
+                            : PathSearch.near(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 3.2);
                     b.nav.go(new PathSearch.Goal() {
                         @Override public boolean reached(int x, int y, int z) {
                             boolean overlap = x == pos.getX() && z == pos.getZ() && (y == pos.getY() || y + 1 == pos.getY());

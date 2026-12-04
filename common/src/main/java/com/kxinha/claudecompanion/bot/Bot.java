@@ -935,7 +935,7 @@ public final class Bot {
                 BotManager.Place far = null;
                 double fd = -1;
                 for (BotManager.Place x : rec.places) {
-                    if (x.kind.equals("home")) continue;
+                    if (kept(x.kind)) continue;
                     double d = x.dim.equals(dim) ? new BlockPos(x.x, x.y, x.z).distSqr(p.blockPosition()) : Double.MAX_VALUE;
                     if (d > fd) {
                         fd = d;
@@ -948,19 +948,27 @@ public final class Bot {
         }
     }
 
-    /** Marks a house it built, kept until another one replaces it. */
+    /** Built places (a house, a farm) are kept until another one of the same kind is made close by. */
+    static boolean kept(String kind) {
+        return kind.equals("home") || kind.equals("farm");
+    }
+
     void rememberHome(ServerPlayer p, BlockPos pos) {
+        rememberBuilt(p, pos, "home", "the house you built");
+    }
+
+    void rememberBuilt(ServerPlayer p, BlockPos pos, String kind, String note) {
         String dim = p.serverLevel().dimension().location().toString();
         synchronized (rec) {
             if (rec.places == null) rec.places = new ArrayList<>();
-            rec.places.removeIf(pl -> pl.kind.equals("home") && pl.dim.equals(dim) && new BlockPos(pl.x, pl.y, pl.z).distSqr(pos) < 24 * 24);
+            rec.places.removeIf(pl -> pl.kind.equals(kind) && pl.dim.equals(dim) && new BlockPos(pl.x, pl.y, pl.z).distSqr(pos) < 24 * 24);
             BotManager.Place pl = new BotManager.Place();
-            pl.kind = "home";
+            pl.kind = kind;
             pl.dim = dim;
             pl.x = pos.getX();
             pl.y = pos.getY();
             pl.z = pos.getZ();
-            pl.note = "the house you built";
+            pl.note = note;
             rec.places.add(0, pl);
         }
         manager.save();
@@ -974,7 +982,7 @@ public final class Bot {
         var lvl = p.serverLevel();
         String dim = lvl.dimension().location().toString();
         synchronized (rec) {
-            if (rec.places != null && rec.places.removeIf(pl -> !pl.kind.equals("home") && pl.dim.equals(dim) && lvl.hasChunkAt(new BlockPos(pl.x, pl.y, pl.z))
+            if (rec.places != null && rec.places.removeIf(pl -> !kept(pl.kind) && pl.dim.equals(dim) && lvl.hasChunkAt(new BlockPos(pl.x, pl.y, pl.z))
                     && new BlockPos(pl.x, pl.y, pl.z).distSqr(p.blockPosition()) < 48 * 48
                     && !pl.kind.equals(placeKind(lvl.getBlockState(new BlockPos(pl.x, pl.y, pl.z)))))) placesDirty = true;
         }
@@ -1161,6 +1169,47 @@ public final class Bot {
     }
 
     /** Problems worth acting on before they kill it, so the model plans around them instead of finding out the hard way. */
+    /** The next upgrade a player would go for with what the bot has, so it progresses instead of idling. */
+    private String nextStep(ServerPlayer p) {
+        var inv = p.getInventory();
+        int tier = 0, wood = 0, cobble = 0, rawIron = 0, iron = 0, diamonds = 0, coal = 0;
+        boolean weapon = false, shield = false, bed = false;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack s = inv.getItem(i);
+            if (s.isEmpty()) continue;
+            String id = Inv.id(s.getItem());
+            if (s.getItem() instanceof net.minecraft.world.item.PickaxeItem) {
+                int t = id.contains("wooden_") || id.contains("golden_") ? 1 : id.contains("stone_") ? 2 : id.contains("iron_") ? 3
+                        : id.contains("diamond_") || id.contains("netherite_") ? 4 : 3;
+                tier = Math.max(tier, t);
+            }
+            if (s.is(net.minecraft.tags.ItemTags.LOGS)) wood += s.getCount() * 4;
+            if (s.is(net.minecraft.tags.ItemTags.PLANKS)) wood += s.getCount();
+            if (s.is(net.minecraft.tags.ItemTags.STONE_CRAFTING_MATERIALS)) cobble += s.getCount();
+            if (s.is(net.minecraft.world.item.Items.RAW_IRON)) rawIron += s.getCount();
+            if (s.is(net.minecraft.world.item.Items.IRON_INGOT)) iron += s.getCount();
+            if (s.is(net.minecraft.world.item.Items.DIAMOND)) diamonds += s.getCount();
+            if (s.is(net.minecraft.world.item.Items.COAL) || s.is(net.minecraft.world.item.Items.CHARCOAL)) coal += s.getCount();
+            if (s.getItem() instanceof net.minecraft.world.item.SwordItem || s.getItem() instanceof net.minecraft.world.item.AxeItem) weapon = true;
+            if (s.is(net.minecraft.world.item.Items.SHIELD)) shield = true;
+            if (s.is(net.minecraft.tags.ItemTags.BEDS)) bed = true;
+        }
+        if (p.getOffhandItem().is(net.minecraft.world.item.Items.SHIELD)) shield = true;
+        if (tier == 0) return wood >= 11 ? "craft a crafting table and a wooden pickaxe" : "cut a tree (mine #minecraft:logs, 3 logs or more) for a table and a pickaxe";
+        if (tier == 1) return cobble >= 5 ? "craft a stone pickaxe and a stone sword" : "mine 5 cobblestone (stone drops it) for stone tools";
+        if (!weapon) return cobble >= 2 ? "craft a stone sword" : "craft a sword";
+        if (tier == 2) {
+            if (iron >= 3) return "craft an iron pickaxe (3 iron ingots, 2 sticks)";
+            if (rawIron > 0) return "smelt the raw iron in a furnace" + (coal == 0 ? " (needs coal or charcoal)" : "");
+            return "find iron ore and coal: caves and hill sides, mine #minecraft:iron_ores";
+        }
+        if (!shield) return iron >= 1 ? "craft a shield (6 planks, 1 iron ingot)" : "get 1 iron ingot for a shield";
+        if (p.getArmorValue() < 12) return iron >= 5 ? "craft iron armor (helmet 5, chestplate 8, leggings 7, boots 4 ingots)" : "mine more iron for armor";
+        if (!bed && nearestPlace(p, "bed") == null) return "make a bed (3 wool from sheep, 3 planks) to skip nights";
+        if (tier == 3) return diamonds >= 3 ? "craft a diamond pickaxe" : "look for diamonds deep down (y -58 to 0), with torches and food";
+        return null;
+    }
+
     private String hints(ServerPlayer p) {
         List<String> h = new ArrayList<>();
         var inv = p.getInventory();
@@ -1181,7 +1230,7 @@ public final class Bot {
                 worn = Inv.id(s.getItem()).replace("minecraft:", "");
             }
         }
-        if (food == 0) h.add("no food at all: hunt (attack cow, pig, sheep or chicken), fish, or farm before you get hungry" + foodAnimals(p));
+        if (food == 0) h.add("no food at all: hunt (attack cow, pig, sheep or chicken), fish, or farm (the farm tool, with a hoe and seeds) before you get hungry" + foodAnimals(p));
         else if (p.getFoodData().getFoodLevel() <= 6) h.add("food " + p.getFoodData().getFoodLevel() + ", you cannot sprint and do not heal, eat now");
         if (raw > 0 && raw * 2 >= food) {
             // Mostly raw meat: cooked food fills twice as much and raw chicken can poison.
@@ -1209,6 +1258,8 @@ public final class Bot {
             h.add("dark here and you have no torches (coal or charcoal plus a stick make 4)");
         }
         if (p.isEyeInFluid(FluidTags.WATER) && !waterBreathing(p)) h.add("under water, air " + Math.max(0, p.getAirSupply()) + "/" + p.getMaxAirSupply());
+        String next = nextStep(p);
+        if (next != null) h.add("next step up the tech tree: " + next);
         return h.isEmpty() ? "" : "\n[Watch out: " + String.join("; ", h) + ".]";
     }
 }
