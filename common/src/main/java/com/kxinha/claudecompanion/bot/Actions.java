@@ -329,6 +329,16 @@ final class Actions {
         private UUID chasing;
         private final List<BlockPos> broken = new ArrayList<>();
         private int sweepTicks;
+        /** Logs left of trees it started cutting, lowest first: a tree is always cut down whole. */
+        private final java.util.ArrayDeque<BlockPos> tree = new java.util.ArrayDeque<>();
+        private final Set<Long> treeSeen = new HashSet<>();
+        private int treeLogs;
+        private boolean fromTree;
+        /** Blocks it stood on to reach high logs, bottom first, taken down again afterwards. */
+        private final List<BlockPos> pillar = new ArrayList<>();
+        private BlockPos stand;
+        private int climbTicks;
+        private String climbErr = "";
 
         Mine(Predicate<BlockState> filter, String what, int want, int radius, boolean force) {
             super("mine");
@@ -346,6 +356,30 @@ final class Actions {
             ServerLevel lvl = p.serverLevel();
             switch (phase) {
                 case 0 -> {
+                    World tw = new World(lvl);
+                    while (!tree.isEmpty() && !lvl.getBlockState(tree.peekFirst()).is(net.minecraft.tags.BlockTags.LOGS)) tree.pollFirst();
+                    if (!tree.isEmpty() && Inv.freeSlots(p) > 0) {
+                        target = tree.pollFirst();
+                        fromTree = true;
+                        if (Body.eyeDist(p, target) <= 4.3) {
+                            b.nav.stop(p);
+                            digger = new Body.Digger(target);
+                            phase = 2;
+                        } else if (!pillar.isEmpty()) {
+                            // Out of reach from up here: come down first, never leave a pillar standing.
+                            tree.addFirst(target);
+                            phase = 6;
+                        } else {
+                            b.nav.go(PathSearch.reach(tw, target, 4.2), true);
+                            phase = 1;
+                        }
+                        return;
+                    }
+                    fromTree = false;
+                    if (!pillar.isEmpty()) {
+                        phase = 6;
+                        return;
+                    }
                     if (mined >= want) {
                         phase = 4;
                         return;
@@ -367,7 +401,7 @@ final class Actions {
                     double bestScore = Double.MAX_VALUE;
                     for (BlockPos c : cand) {
                         double s = Math.sqrt(c.distSqr(p.blockPosition())) + Math.abs(c.getY() - p.getY()) * 0.7
-                                + (w.exposed(c.getX(), c.getY(), c.getZ()) ? 0 : 4);
+                                + (w.exposed(c.getX(), c.getY(), c.getZ()) ? 0 : 4) + (force ? 0 : wet(w, c) * 12);
                         if (s < bestScore) {
                             bestScore = s;
                             best = c;
@@ -392,14 +426,21 @@ final class Actions {
                         b.nav.stop(p);
                         digger = new Body.Digger(target);
                         phase = 2;
-                    } else if (st == Nav.St.FAILED || st == Nav.St.IDLE) {
+                    } else if (st == Nav.St.IDLE) {
+                        // A reflex (eating, breathing, a fight) stopped the walk: walk again, the target is still fine.
+                        b.nav.go(PathSearch.reach(new World(lvl), target, 4.2), true);
+                    } else if (st == Nav.St.FAILED) {
+                        if (fromTree && startClimb(b, p)) return;
                         skip.add(target.asLong());
                         if (++failures > 10) fail("could not reach any " + what + " (" + b.nav.error + "), mined " + mined + "." + gained(p));
                         phase = 0;
                     }
                 }
+                case 5 -> climb(b, p);
+                case 6 -> descend(b, p);
                 case 2 -> {
                     StringBuilder why = new StringBuilder();
+                    boolean wasLog = lvl.getBlockState(target).is(net.minecraft.tags.BlockTags.LOGS);
                     int r = digger.tick(p, why);
                     if (r == 0) return;
                     if (r < 0) {
@@ -413,7 +454,10 @@ final class Actions {
                     broken.add(target);
                     collectTicks = 0;
                     chasing = null;
-                    phase = 3;
+                    if (fromTree) treeLogs++;
+                    if (wasLog) queueTree(lvl, target);
+                    // Up on a pillar the drops fall down; the last sweep picks them up.
+                    phase = pillar.isEmpty() ? 3 : 0;
                 }
                 case 3 -> {
                     if (++collectTicks > 100) {
@@ -441,14 +485,16 @@ final class Actions {
                     if (++sweepTicks < 200 && Inv.freeSlots(p) > 0) {
                         for (BlockPos bp : broken) {
                             Vec3 at = Vec3.atCenterOf(bp);
-                            for (ItemEntity e : lvl.getEntitiesOfClass(ItemEntity.class, new AABB(bp).inflate(8),
-                                    e -> e.isAlive() && e.position().distanceTo(at) < 9)) {
+                            // Drops of high logs land at the foot of the tree, so measure sideways.
+                            for (ItemEntity e : lvl.getEntitiesOfClass(ItemEntity.class, new AABB(bp).inflate(8, 16, 8),
+                                    e -> e.isAlive() && Math.hypot(e.getX() - at.x, e.getZ() - at.z) < 9 && Math.abs(e.getY() - at.y) < 16)) {
                                 if (it == null || e.distanceTo(p) < it.distanceTo(p)) it = e;
                             }
                         }
                     }
                     if (it == null) {
-                        ok("mined " + mined + " " + what + ", now at " + here(p) + "." + gained(p));
+                        ok("mined " + mined + " " + what + (treeLogs > 0 ? " (" + treeLogs + " of them to finish cutting the trees down)" : "")
+                                + ", now at " + here(p) + "." + gained(p));
                         return;
                     }
                     if (!it.getUUID().equals(chasing) || b.nav.state() != Nav.St.WORKING) {
@@ -459,6 +505,175 @@ final class Actions {
                 }
                 default -> phase = 0;
             }
+        }
+
+        /** Water next to the block: mining it means swimming, which is where it used to drown. */
+        private static int wet(World w, BlockPos c) {
+            for (Direction d : Direction.values()) if (w.water(c.getX() + d.getStepX(), c.getY() + d.getStepY(), c.getZ() + d.getStepZ())) return 1;
+            return 0;
+        }
+
+        /** After a log of a real tree (one with natural leaves) breaks, queues the rest of that tree. */
+        private void queueTree(ServerLevel lvl, BlockPos from) {
+            java.util.ArrayDeque<BlockPos> q = new java.util.ArrayDeque<>();
+            List<BlockPos> logs = new ArrayList<>();
+            Set<Long> seen = new HashSet<>();
+            q.add(from);
+            seen.add(from.asLong());
+            boolean leaves = false;
+            while (!q.isEmpty() && seen.size() < 400) {
+                BlockPos c = q.poll();
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dy = -1; dy <= 1; dy++) {
+                        for (int dz = -1; dz <= 1; dz++) {
+                            BlockPos n = c.offset(dx, dy, dz);
+                            if (n.getY() < from.getY() || Math.abs(n.getX() - from.getX()) > 7 || Math.abs(n.getZ() - from.getZ()) > 7) continue;
+                            if (!seen.add(n.asLong())) continue;
+                            BlockState s = lvl.getBlockState(n);
+                            if (s.is(net.minecraft.tags.BlockTags.LEAVES)) {
+                                if (s.hasProperty(net.minecraft.world.level.block.LeavesBlock.PERSISTENT)
+                                        && !s.getValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT)) leaves = true;
+                            } else if (s.is(net.minecraft.tags.BlockTags.LOGS) && logs.size() < 64) {
+                                logs.add(n);
+                                q.add(n);
+                            }
+                        }
+                    }
+                }
+            }
+            // Logs without natural leaves are a build (a house, a fence of logs): never take those apart.
+            if (!leaves) return;
+            logs.sort((a, c) -> Integer.compare(a.getY(), c.getY()));
+            List<BlockPos> add = new ArrayList<>();
+            for (BlockPos l : logs) if (treeSeen.add(l.asLong())) add.add(l);
+            List<BlockPos> all = new ArrayList<>(tree);
+            all.addAll(add);
+            all.sort((a, c) -> Integer.compare(a.getY(), c.getY()));
+            tree.clear();
+            tree.addAll(all);
+        }
+
+        /** The high log cannot be reached from the ground: stand under it and build a pillar of dirt or cobblestone. */
+        private boolean startClimb(Bot b, ServerPlayer p) {
+            if (Inv.find(p, Inv.JUNK) < 0) {
+                climbErr = " Logs at the top were out of reach; carry dirt or cobblestone so I can pillar up to them.";
+                return false;
+            }
+            World w = new World(p.serverLevel());
+            int x = target.getX(), z = target.getZ();
+            int y = target.getY() - 1;
+            while (y > target.getY() - 14 && w.passable(x, y, z)) y--;
+            if (!w.floor(x, y, z) || !w.passable(x, y + 1, z) || !w.passable(x, y + 2, z)) return false;
+            stand = new BlockPos(x, y + 1, z);
+            if (stand.getY() + 13 < target.getY()) return false;
+            b.nav.go(PathSearch.near(x + 0.5, stand.getY(), z + 0.5, 0.4), true);
+            climbTicks = 0;
+            phase = 5;
+            return true;
+        }
+
+        private void climb(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            if (!lvl.getBlockState(target).is(net.minecraft.tags.BlockTags.LOGS)) {
+                phase = 0;
+                return;
+            }
+            if (++climbTicks > 20 * 40) {
+                skip.add(target.asLong());
+                phase = 0;
+                return;
+            }
+            if (b.nav.state() == Nav.St.WORKING) {
+                Nav.St st = b.nav.tick(p);
+                if (st == Nav.St.FAILED) {
+                    skip.add(target.asLong());
+                    phase = 0;
+                }
+                return;
+            }
+            if (Body.eyeDist(p, target) <= 4.3) {
+                b.nav.stop(p);
+                digger = new Body.Digger(target);
+                phase = 2;
+                return;
+            }
+            int top = stand.getY() + pillar.size();
+            World w = new World(lvl);
+            if (pillar.size() >= 12 || !w.passable(stand.getX(), top + 2, stand.getZ())) {
+                // Head against leaves: clear them, otherwise give up on this log.
+                BlockPos head = new BlockPos(stand.getX(), top + 2, stand.getZ());
+                if (lvl.getBlockState(head).is(net.minecraft.tags.BlockTags.LEAVES) && pillar.size() < 12) {
+                    if (digger == null || !digger.pos.equals(head)) digger = new Body.Digger(head);
+                    int r = digger.tick(p, new StringBuilder());
+                    if (r != 0) digger = null;
+                    if (r < 0) {
+                        skip.add(target.asLong());
+                        phase = 0;
+                    }
+                    return;
+                }
+                skip.add(target.asLong());
+                phase = 0;
+                return;
+            }
+            double cx = stand.getX() + 0.5, cz = stand.getZ() + 0.5;
+            double off = Math.hypot(cx - p.getX(), cz - p.getZ());
+            if (off > 0.25) {
+                if (off > 2) {
+                    b.nav.go(PathSearch.near(cx, top, cz, 0.4), true);
+                    return;
+                }
+                Body.face(p, cx, cz);
+                p.zza = 0.3f;
+                return;
+            }
+            if (!Inv.hold(p, Inv.JUNK)) {
+                climbErr = " Ran out of dirt or cobblestone while climbing to the top logs.";
+                skip.add(target.asLong());
+                phase = 0;
+                return;
+            }
+            Body.setRot(p, p.getYRot(), 90);
+            if (p.onGround()) p.setJumping(true);
+            if (p.getY() >= top + 1.0) {
+                BlockPos at = new BlockPos(stand.getX(), top, stand.getZ());
+                if (Body.place(p, at) == null) {
+                    pillar.add(at);
+                    b.dug.remove(at.asLong());
+                }
+            }
+        }
+
+        /** Takes the pillar down from the top, dropping onto each block below. */
+        private void descend(Bot b, ServerPlayer p) {
+            if (pillar.isEmpty()) {
+                phase = 0;
+                return;
+            }
+            BlockPos topBlock = pillar.get(pillar.size() - 1);
+            ServerLevel lvl = p.serverLevel();
+            if (lvl.getBlockState(topBlock).canBeReplaced()) {
+                pillar.remove(pillar.size() - 1);
+                return;
+            }
+            if (Body.eyeDist(p, topBlock) > 4.5) {
+                if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.reach(new World(lvl), topBlock, 4.2), true);
+                if (b.nav.tick(p) == Nav.St.FAILED) pillar.clear();
+                return;
+            }
+            b.nav.stop(p);
+            if (!p.onGround()) return;
+            if (digger == null || !digger.pos.equals(topBlock)) digger = new Body.Digger(topBlock);
+            int r = digger.tick(p, new StringBuilder());
+            if (r == 0) return;
+            digger = null;
+            b.dug.remove(topBlock.asLong());
+            pillar.remove(pillar.size() - 1);
+        }
+
+        @Override
+        void ok(String r) {
+            super.ok(r + climbErr);
         }
 
         @Override
@@ -483,6 +698,11 @@ final class Actions {
             BlockState s = p.serverLevel().getBlockState(pos);
             if (digger == null && s.isAir()) {
                 ok("there is nothing at " + fmt(pos));
+                return;
+            }
+            if (digger == null && !s.getFluidState().isEmpty() && s.getCollisionShape(p.serverLevel(), pos).isEmpty()) {
+                fail("that is " + Inv.id(s.getBlock()) + " at " + fmt(pos) + ", a liquid cannot be broken. To get rid of it, place a block into it "
+                        + "with place_block (dirt or cobblestone), or scoop a source with an empty bucket (use_block)");
                 return;
             }
             if (digger == null) {
@@ -549,7 +769,34 @@ final class Actions {
             Inv.hold(p, item);
             String err = Body.place(p, pos);
             if (err == null) ok("placed " + Inv.id(p.serverLevel().getBlockState(pos).getBlock()) + " at " + fmt(pos));
-            else fail(err);
+            else fail(explain(p, pos, err));
+        }
+
+        /** Turns a placing error into something Claude can act on instead of retrying the same spot. */
+        static String explain(ServerPlayer p, BlockPos pos, String err) {
+            ServerLevel lvl = p.serverLevel();
+            BlockState there = lvl.getBlockState(pos);
+            if (err.startsWith("something is already there")) {
+                String id = Inv.id(there.getBlock());
+                ItemStack held = p.getMainHandItem();
+                boolean same = !held.isEmpty() && held.getItem() == there.getBlock().asItem();
+                return "there is already " + id + " at " + fmt(pos) + (same ? ", so that spot is done" : ", break it first if it must go")
+                        + "." + freeAround(lvl, pos);
+            }
+            if (err.startsWith("nothing solid")) {
+                return "nothing solid touches " + fmt(pos) + " to place against (blocks cannot float). Place one below it first, at "
+                        + fmt(pos.below()) + ", or build from the ground up (the build tool does it in order)";
+            }
+            return err;
+        }
+
+        private static String freeAround(ServerLevel lvl, BlockPos pos) {
+            List<String> free = new ArrayList<>();
+            for (Direction d : new Direction[]{Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
+                BlockPos n = pos.relative(d);
+                if (lvl.getBlockState(n).canBeReplaced()) free.add(fmt(n) + " (" + d.getName() + ")");
+            }
+            return free.isEmpty() ? "" : " Free spots next to it: " + String.join(", ", free) + ".";
         }
     }
 
@@ -704,6 +951,246 @@ final class Actions {
                 p.stopUsingItem();
                 fail("eating took too long");
             }
+        }
+    }
+
+    /** Fishes with a rod from the shore: finds open water, stands next to it, casts into it and reels in on a bite. */
+    static final class Fish extends Action {
+        private static final Predicate<ItemStack> ROD = s -> s.getItem() instanceof net.minecraft.world.item.FishingRodItem;
+        private static final Predicate<ItemStack> FISH = s -> s.is(net.minecraft.tags.ItemTags.FISHES);
+        private final int want;
+        private final int radius;
+        private final Set<Long> bad = new HashSet<>();
+        private int phase;
+        private BlockPos water, stand;
+        private int startFish = -1;
+        private int castAt, inWater, misses, fails, reels, wait;
+        private double extra;
+
+        Fish(int want, int radius) {
+            super("fish");
+            this.want = want;
+            this.radius = radius;
+        }
+
+        private int got(ServerPlayer p) {
+            return Inv.count(p, FISH) - startFish;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            snapshot(p);
+            if (startFish < 0) startFish = Inv.count(p, FISH);
+            int got = got(p);
+            status = got + "/" + want + " fish";
+            if (got >= want) {
+                ok("caught " + got + " fish in " + reels + " tries." + gained(p));
+                return;
+            }
+            if (ticks > Math.min(20 * 60 * 60, want * 20 * 90 + 1200)) {
+                ok("stopped after a long time fishing, caught " + got + " fish in " + reels + " tries." + gained(p));
+                return;
+            }
+            if (Inv.find(p, ROD) < 0) {
+                String r = "I have no fishing rod" + (reels > 0 ? " left (it broke), caught " + got + " fish." : ". Craft one: 3 sticks and 2 string (spiders drop string).");
+                if (got > 0) ok(r + gained(p));
+                else fail(r);
+                return;
+            }
+            if (Inv.freeSlots(p) == 0) {
+                ok("inventory full, caught " + got + " fish." + gained(p));
+                return;
+            }
+            switch (phase) {
+                case 0 -> findSpot(b, p);
+                case 1 -> {
+                    Nav.St st = b.nav.tick(p);
+                    if (st == Nav.St.ARRIVED || st == Nav.St.IDLE && p.distanceToSqr(Vec3.atBottomCenterOf(stand)) < 1) {
+                        b.nav.stop(p);
+                        misses = 0;
+                        extra = 0;
+                        phase = 2;
+                    } else if (st == Nav.St.IDLE) {
+                        b.nav.go(PathSearch.near(stand.getX() + 0.5, stand.getY(), stand.getZ() + 0.5, 0.4), true);
+                    } else if (st == Nav.St.FAILED) {
+                        bad.add(water.asLong());
+                        if (++fails > 6) fail("could not get to the water's edge (" + b.nav.error + ")." + gained(p));
+                        phase = 0;
+                    }
+                }
+                case 2 -> {
+                    if (p.distanceToSqr(Vec3.atBottomCenterOf(stand)) > 2.5) {
+                        b.nav.go(PathSearch.near(stand.getX() + 0.5, stand.getY(), stand.getZ() + 0.5, 0.4), false);
+                        phase = 1;
+                        return;
+                    }
+                    if (wait-- > 0) return;
+                    if (p.fishing != null) {
+                        phase = 3;
+                        return;
+                    }
+                    Inv.hold(p, ROD);
+                    aim(p);
+                    p.gameMode.useItem(p, p.serverLevel(), p.getMainHandItem(), InteractionHand.MAIN_HAND);
+                    p.swing(InteractionHand.MAIN_HAND, true);
+                    castAt = ticks;
+                    inWater = 0;
+                    phase = 3;
+                }
+                case 3 -> {
+                    var hook = p.fishing;
+                    if (hook == null || !hook.isAlive()) {
+                        // Pulled back by something else (a fight changed the held item).
+                        wait = 10;
+                        phase = 2;
+                        return;
+                    }
+                    Body.lookAt(p, hook.position());
+                    if (hook.isInWater()) inWater++;
+                    boolean landedDry = inWater == 0 && ticks - castAt > 40;
+                    if (landedDry) {
+                        reel(p);
+                        extra += 0.7;
+                        if (++misses >= 3) {
+                            bad.add(water.asLong());
+                            phase = 0;
+                        } else {
+                            wait = 10;
+                            phase = 2;
+                        }
+                        return;
+                    }
+                    if (inWater > 5 && (biting(hook) || inWater > 20 && hook.getDeltaMovement().y < -0.15) || hook.getHookedIn() != null
+                            || ticks - castAt > 45 * 20) {
+                        reel(p);
+                        reels++;
+                        misses = 0;
+                        wait = 15;
+                        phase = 2;
+                    }
+                }
+                default -> phase = 0;
+            }
+        }
+
+        private void reel(ServerPlayer p) {
+            Inv.hold(p, ROD);
+            p.gameMode.useItem(p, p.serverLevel(), p.getMainHandItem(), InteractionHand.MAIN_HAND);
+            p.swing(InteractionHand.MAIN_HAND, true);
+        }
+
+        /** Open water (a source with air above and more water around), and dry ground 2 to 4 blocks from it. */
+        private void findSpot(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            World w = new World(lvl);
+            List<BlockPos> cand = findBlocks(p, st -> st.getFluidState().isSource() && st.getFluidState().is(net.minecraft.tags.FluidTags.WATER)
+                    && st.getCollisionShape(lvl, BlockPos.ZERO).isEmpty(), radius, 200, bad);
+            for (BlockPos c : cand) {
+                if (!lvl.getBlockState(c.above()).isAir()) continue;
+                int around = 0;
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        if (w.water(c.getX() + dx, c.getY(), c.getZ() + dz) && lvl.getBlockState(c.offset(dx, 1, dz)).isAir()) around++;
+                    }
+                }
+                if (around < 7) continue;
+                BlockPos best = null;
+                double bestD = Double.MAX_VALUE;
+                for (int r = 2; r <= 4 && best == null; r++) {
+                    for (int dx = -r; dx <= r; dx++) {
+                        for (int dz = -r; dz <= r; dz++) {
+                            if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
+                            for (int dy = 1; dy <= 2; dy++) {
+                                int x = c.getX() + dx, y = c.getY() + dy, z = c.getZ() + dz;
+                                if (!w.standable(x, y, z) || w.water(x, y, z) || w.water(x, y - 1, z) || !w.floor(x, y - 1, z)) continue;
+                                double d = p.distanceToSqr(x + 0.5, y, z + 0.5);
+                                if (d < bestD) {
+                                    bestD = d;
+                                    best = new BlockPos(x, y, z);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (best == null) {
+                    bad.add(c.asLong());
+                    continue;
+                }
+                water = c;
+                stand = best;
+                b.nav.go(PathSearch.near(stand.getX() + 0.5, stand.getY(), stand.getZ() + 0.5, 0.4), true);
+                phase = 1;
+                return;
+            }
+            fail("no open water (at least 3x3, with dry ground next to it) found within " + radius + " blocks of " + here(p)
+                    + ". Explore to a river, lake or the sea and fish again." + gained(p));
+        }
+
+        /** Faces the water and picks the pitch whose simulated cast lands on it. */
+        private void aim(ServerPlayer p) {
+            double tx = water.getX() + 0.5, tz = water.getZ() + 0.5;
+            Body.face(p, tx, tz);
+            double dist = Math.hypot(tx - p.getX(), tz - p.getZ()) + extra;
+            double drop = water.getY() + 0.9 - p.getEyeY();
+            float best = 30;
+            double bestErr = Double.MAX_VALUE;
+            for (int pitch = -45; pitch <= 80; pitch++) {
+                double e = Math.abs(castDist(pitch, drop) - dist);
+                if (e < bestErr) {
+                    bestErr = e;
+                    best = pitch;
+                }
+            }
+            Body.setRot(p, p.getYRot(), best);
+        }
+
+        /** Horizontal distance a cast travels before falling to drop (relative to the eyes), FishingHook physics. */
+        static double castDist(double pitchDeg, double drop) {
+            double t = Math.tan(Math.toRadians(pitchDeg));
+            double m = Math.sqrt(1 + t * t);
+            double f = 0.6 / m + 0.5;
+            double vx = f, vy = Math.max(-5, Math.min(5, -t)) * f, x = 0.3, y = 0;
+            for (int i = 0; i < 200; i++) {
+                vy -= 0.03;
+                x += vx;
+                y += vy;
+                if (y <= drop) return x;
+                vx *= 0.92;
+                vy *= 0.92;
+            }
+            return x;
+        }
+
+        private static net.minecraft.network.syncher.EntityDataAccessor<Boolean> bitingKey;
+        private static boolean lookedUp;
+
+        /** The hook's synced "biting" flag, found by type so it works under any mappings. */
+        @SuppressWarnings("unchecked")
+        static boolean biting(net.minecraft.world.entity.projectile.FishingHook h) {
+            if (!lookedUp) {
+                lookedUp = true;
+                try {
+                    for (java.lang.reflect.Field f : net.minecraft.world.entity.projectile.FishingHook.class.getDeclaredFields()) {
+                        if (!java.lang.reflect.Modifier.isStatic(f.getModifiers()) || f.getType() != net.minecraft.network.syncher.EntityDataAccessor.class) continue;
+                        f.setAccessible(true);
+                        var acc = (net.minecraft.network.syncher.EntityDataAccessor<Object>) f.get(null);
+                        if (h.getEntityData().get(acc) instanceof Boolean) bitingKey = (net.minecraft.network.syncher.EntityDataAccessor<Boolean>) (Object) acc;
+                    }
+                } catch (Throwable t) {
+                    bitingKey = null;
+                }
+            }
+            try {
+                return bitingKey != null && h.getEntityData().get(bitingKey);
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (p.fishing != null) p.fishing.discard();
+            super.cleanup(b, p);
         }
     }
 

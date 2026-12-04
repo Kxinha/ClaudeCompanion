@@ -159,6 +159,16 @@ final class PathSearch {
         return d;
     }
 
+    /** Diving costs extra, so paths keep the head above water when they can. */
+    private double drown(int x, int y, int z) {
+        return w.water(x, y + 1, z) ? 3 : 0;
+    }
+
+    private boolean door(int x, int y, int z) {
+        BlockState s = w.state(x, y, z), t = w.state(x, y + 1, z);
+        return s != null && World.openable(s) || t != null && World.openable(t);
+    }
+
     private void expand(N c) {
         int x = c.x, y = c.y, z = c.z;
         boolean inWater = w.water(x, y, z);
@@ -168,17 +178,19 @@ final class PathSearch {
             int nx = x + d[0], nz = z + d[1];
             boolean diag = d[0] != 0 && d[1] != 0;
             if (diag) {
+                // Doors count as passable, but their panel blocks a corner: go through doors straight only.
                 if (w.passable(x + d[0], y, z) && w.passable(x + d[0], y + 1, z)
                         && w.passable(x, y, z + d[1]) && w.passable(x, y + 1, z + d[1])
-                        && w.standable(nx, y, nz)) {
-                    offer(c, nx, y, nz, 1.414 * waterMul + danger(nx, y, nz), inWater ? SWIM : WALK);
+                        && w.standable(nx, y, nz) && !door(x, y, z) && !door(nx, y, nz)
+                        && !door(x + d[0], y, z) && !door(x, y, z + d[1])) {
+                    offer(c, nx, y, nz, 1.414 * waterMul + danger(nx, y, nz) + drown(nx, y, nz), inWater ? SWIM : WALK);
                 }
                 continue;
             }
 
             // Same level
             if (w.standable(nx, y, nz)) {
-                offer(c, nx, y, nz, waterMul + danger(nx, y, nz), w.water(nx, y, nz) ? SWIM : WALK);
+                offer(c, nx, y, nz, waterMul + danger(nx, y, nz) + drown(nx, y, nz), w.water(nx, y, nz) ? SWIM : WALK);
             } else if (dig && w.floor(nx, y - 1, nz)) {
                 double a = feetClear(nx, y, nz), b = clear(nx, y + 1, nz, true);
                 if (a >= 0 && b >= 0) offer(c, nx, y, nz, 1 + a + b + danger(nx, y, nz), WALK);
@@ -221,7 +233,7 @@ final class PathSearch {
         // Swimming up and down
         if (inWater) {
             if (w.passable(x, y + 2, z) && (w.water(x, y + 1, z) || w.standable(x, y + 1, z))) offer(c, x, y + 1, z, 1.5, SWIM);
-            if (w.water(x, y - 1, z) && w.passable(x, y - 1, z)) offer(c, x, y - 1, z, 1.5, SWIM);
+            if (w.water(x, y - 1, z) && w.passable(x, y - 1, z)) offer(c, x, y - 1, z, 1.5 + drown(x, y - 1, z), SWIM);
         }
 
         // Dig straight down onto solid ground

@@ -33,6 +33,8 @@ final class Nav {
     private int noProgress;
     private double lastX, lastY, lastZ;
     private int doorWait;
+    /** A door it opened on the way, closed again behind it like a player would (keeps mobs out of houses). */
+    private BlockPos openedDoor;
     private St state = St.IDLE;
     String error = "";
 
@@ -166,21 +168,28 @@ final class Nav {
             }
         }
 
-        // Doors and gates in the way
-        for (int dy = 0; dy <= 1; dy++) {
-            BlockPos b = new BlockPos(n.x(), n.y() + dy, n.z());
-            BlockState s = w.state(b);
-            if (s != null && World.openable(s) && !World.isOpen(s)) {
-                if (Body.eyeDist(p, b) < 4.5) {
-                    if (doorWait-- <= 0) {
-                        Body.useOn(p, b, Body.faceToward(p, b), false);
-                        doorWait = 10;
+        // Doors and gates in the way, in the next cell or in the doorway it stands in
+        for (PathSearch.Step c : new PathSearch.Step[]{n, prev}) {
+            for (int dy = 0; dy <= 1; dy++) {
+                BlockPos b = new BlockPos(c.x(), c.y() + dy, c.z());
+                BlockState s = w.state(b);
+                if (s != null && World.openable(s) && !World.isOpen(s)) {
+                    if (Body.eyeDist(p, b) < 4.5) {
+                        if (doorWait-- <= 0) {
+                            Body.useOn(p, b, Body.faceToward(p, b), false);
+                            BlockState after = w.state(b);
+                            if (after != null && World.isOpen(after)) openedDoor = s.getBlock() instanceof net.minecraft.world.level.block.DoorBlock
+                                    && s.hasProperty(net.minecraft.world.level.block.DoorBlock.HALF)
+                                    && s.getValue(net.minecraft.world.level.block.DoorBlock.HALF) == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER ? b.below() : b;
+                            doorWait = 10;
+                        }
+                        p.zza = 0;
+                        return St.WORKING;
                     }
-                    p.zza = 0;
-                    return St.WORKING;
                 }
             }
         }
+        closeDoorBehind(p, w, n);
 
         double tx = n.x() + 0.5, tz = n.z() + 0.5;
         double dx = tx - p.getX(), dz = tz - p.getZ();
@@ -205,7 +214,12 @@ final class Nav {
         boolean water = p.isInWater();
         boolean up = n.y() > prev.y();
         if (water) {
-            if (n.y() >= Math.floor(p.getY()) || p.isEyeInFluid(FluidTags.WATER) && n.y() >= prev.y()) p.setJumping(true);
+            // floor(y) was wrong here: a bot hovering just under a whole block counted as one level lower and swam up forever.
+            if (n.y() > p.getY() - 0.2 || p.isEyeInFluid(FluidTags.WATER) && n.y() >= prev.y() && n.y() > p.getY() - 0.6) p.setJumping(true);
+            else if (n.y() < p.getY() - 0.3) {
+                // Dive like a player holding sneak (the client does this, a server side body has to do it itself).
+                p.setDeltaMovement(p.getDeltaMovement().add(0, -0.04, 0));
+            }
         } else if (p.onClimbable() && n.y() > p.getY() - 0.1) {
             p.setJumping(true);
         } else if (up && p.onGround() && horiz < 1.6) {
@@ -226,6 +240,32 @@ final class Nav {
         }
         if (++noProgress > 120) return replan(p, "stuck");
         return St.WORKING;
+    }
+
+    private void closeDoorBehind(ServerPlayer p, World w, PathSearch.Step next) {
+        BlockPos d = openedDoor;
+        if (d == null) return;
+        BlockState s = w.state(d);
+        if (s == null || !World.openable(s) || !World.isOpen(s)) {
+            openedDoor = null;
+            return;
+        }
+        double far = Body.eyeDist(p, d);
+        if (far > 6) {
+            openedDoor = null;
+            return;
+        }
+        // Past it: not in the doorway, not about to walk back through it, and nobody else in it.
+        if (far < 1.8 || next.x() == d.getX() && next.z() == d.getZ()) return;
+        for (int i = idx; i < Math.min(path.size(), idx + 3); i++) {
+            PathSearch.Step st = path.get(i);
+            if (st.x() == d.getX() && st.z() == d.getZ()) return;
+        }
+        net.minecraft.world.phys.AABB box = new net.minecraft.world.phys.AABB(d).expandTowards(0, 1, 0);
+        if (!p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class, box).isEmpty()) return;
+        if (far > 4.5) return;
+        Body.useOn(p, d, Body.faceToward(p, d), false);
+        openedDoor = null;
     }
 
     private boolean straightAhead() {

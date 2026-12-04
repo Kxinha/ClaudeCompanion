@@ -48,6 +48,17 @@ public final class Bot {
     /** Mobs it gave up on (could not reach or took too long), until this tick. */
     private final java.util.Map<UUID, Integer> ignoreUntil = new java.util.HashMap<>();
     private Action reflexEat;
+    // Breathing reflex: swims to the nearest air when the air bar runs low, whatever it is doing.
+    private boolean surfacing;
+    private int airSpotY;
+    private int surfaceTicks;
+    private Body.Digger airDigger;
+    private Action airAction;
+    private int airDives;
+    private long lastAirWarn;
+    private int lastTorchTick;
+    /** Blocks it dug out of the ground (not trees), oldest first, so fill_holes can put them back. */
+    final java.util.LinkedHashSet<Long> dug = new java.util.LinkedHashSet<>();
     private int fleeTicks;
     private Vec3 fleeFrom;
     private int fleeRounds;
@@ -302,6 +313,9 @@ public final class Bot {
         Action a = action;
         boolean canPause = a == null || a.interruptible();
 
+        if (breathe(p, a)) return;
+        if (tickCount % 20 == 0 && Config.botAutoTorch) autoTorch(p);
+
         if (reflexEat == null && canPause && !inMelee(p) && wantsFood(p)) {
             if (Actions.Eat.bestFood(p, null, p.getFoodData().getFoodLevel() <= 6) >= 0) {
                 if (a != null) nav.stop(p);
@@ -353,9 +367,137 @@ public final class Bot {
 
     /** Swims up when idle under water, and during actions once half the air is gone. */
     private void keepAir(ServerPlayer p) {
-        if (!p.isEyeInFluid(FluidTags.WATER)) return;
+        if (surfacing || !p.isEyeInFluid(FluidTags.WATER)) return;
         boolean busy = action != null || reflexEat != null || nav.state() == Nav.St.WORKING;
         if (!busy || p.getAirSupply() < p.getMaxAirSupply() / 2) p.setJumping(true);
+    }
+
+    private static boolean waterBreathing(ServerPlayer p) {
+        return p.hasEffect(net.minecraft.world.effect.MobEffects.WATER_BREATHING) || p.hasEffect(net.minecraft.world.effect.MobEffects.CONDUIT_POWER);
+    }
+
+    /**
+     * Drowning was its most common death: mine and collect_items walked it into flooded caves and it held its breath
+     * until it died. Once a bit more than half the air is gone it drops everything, swims (digging if needed) to the
+     * nearest spot where the head is in the open air, and stays there until the air bar is full again. True while busy.
+     */
+    private boolean breathe(ServerPlayer p, Action a) {
+        boolean under = p.isEyeInFluid(FluidTags.WATER);
+        int air = p.getAirSupply(), max = p.getMaxAirSupply();
+        if (!surfacing) {
+            if (!under || waterBreathing(p)) return false;
+            // Turn back at a bit more than half the air, or earlier when the way back to air is long
+            // (about half a second per block swum, plus a margin).
+            int[] found = null;
+            boolean go = air <= max * 0.55;
+            if (!go && tickCount % 10 == 0) {
+                found = World.nearestAirDist(p, 24, 6000);
+                go = found == null ? air <= max * 0.8 : air <= found[3] * 13 + 60;
+            }
+            if (!go) return false;
+            surfacing = true;
+            surfaceTicks = 0;
+            nav.stop(p);
+            if (reflexEat != null) {
+                p.stopUsingItem();
+                reflexEat = null;
+            }
+            if (found == null) found = World.nearestAirDist(p, 24, 6000);
+            BlockPos spot = found == null ? null : new BlockPos(found[0], found[1], found[2]);
+            airSpotY = spot == null ? Integer.MAX_VALUE : spot.getY();
+            if (spot != null) nav.go(PathSearch.near(spot.getX() + 0.5, spot.getY(), spot.getZ() + 0.5, 0.6), true);
+            if (a != null && !(a instanceof Actions.Follow)) {
+                if (a == airAction) airDives++;
+                else {
+                    airAction = a;
+                    airDives = 1;
+                }
+                if (airDives >= 2 && a.interruptible()) {
+                    a.fail("I ran out of air twice doing this and swam up to breathe. The spot is under water: work from dry land, "
+                            + "block the water with dirt or cobblestone first (place_block on the water), or do it somewhere else");
+                }
+            }
+            if (System.currentTimeMillis() - lastAirWarn > 20_000) {
+                lastAirWarn = System.currentTimeMillis();
+                session.event("Running out of air under water at " + Actions.here(p) + ", swimming up to breathe"
+                        + (spot == null ? " (no open air found nearby, digging up)" : " at " + Actions.fmt(spot)) + ".", false);
+            }
+        }
+        surfaceTicks++;
+        if (!under) {
+            // Head in the air: wait for the air bar to fill, keeping the head up.
+            if (airDigger != null) {
+                airDigger.cancel(p);
+                airDigger = null;
+            }
+            nav.stop(p);
+            if (p.isInWater()) p.setJumping(true);
+            if (air >= max - 10 || surfaceTicks > 400) {
+                surfacing = false;
+                return false;
+            }
+            return true;
+        }
+        if (surfaceTicks > 600) {
+            // Something is badly wrong; let the other reflexes try.
+            surfacing = false;
+            nav.stop(p);
+            return false;
+        }
+        if (airDigger != null) {
+            int r = airDigger.tick(p, new StringBuilder());
+            if (r == 0) return true;
+            airDigger = null;
+        }
+        if (nav.state() == Nav.St.WORKING) {
+            nav.tick(p);
+            if (airSpotY >= p.getY() - 0.5) p.setJumping(true);
+        } else {
+            // No path or already there: swim straight up, and dig through a ceiling of natural blocks.
+            p.setJumping(true);
+            BlockPos head = BlockPos.containing(p.getX(), p.getEyeY() + 0.6, p.getZ());
+            World w = new World(p.serverLevel());
+            if (!w.passable(head.getX(), head.getY(), head.getZ()) && w.diggable(head.getX(), head.getY(), head.getZ(), true)) airDigger = new Body.Digger(head);
+        }
+        return true;
+    }
+
+    /** Lights up dark places it walks through (caves, inside buildings at night) with torches it carries. */
+    private void autoTorch(ServerPlayer p) {
+        if (tickCount - combatTick < 60 || fleeTicks > 0 || !p.onGround() || p.isInWater() || p.isUsingItem()) return;
+        if (tickCount - lastTorchTick < 60) return;
+        var lvl = p.serverLevel();
+        BlockPos feet = p.blockPosition();
+        if (lvl.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, feet) > 3) return;
+        // Outside the sun or moon does the job and torches everywhere would just be litter.
+        if (lvl.getBrightness(net.minecraft.world.level.LightLayer.SKY, feet) > 7) return;
+        if (lvl.dimensionType().hasCeiling() && lvl.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, feet) > 0) return;
+        java.util.function.Predicate<ItemStack> torch = s -> s.is(net.minecraft.world.item.Items.TORCH);
+        if (Inv.find(p, torch) < 0) return;
+        World w = new World(lvl);
+        BlockPos spot = null;
+        for (BlockPos c : new BlockPos[]{feet.north(), feet.south(), feet.east(), feet.west(),
+                feet.north().east(), feet.north().west(), feet.south().east(), feet.south().west()}) {
+            var s = lvl.getBlockState(c);
+            if (!s.isAir() || !w.floor(c.getX(), c.getY() - 1, c.getZ())) continue;
+            if (!lvl.getBlockState(c.below()).isFaceSturdy(lvl, c.below(), net.minecraft.core.Direction.UP)) continue;
+            if (p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(c))) continue;
+            spot = c;
+            break;
+        }
+        if (spot == null) return;
+        var inv = p.getInventory();
+        int was = inv.selected;
+        ItemStack wasItem = inv.getItem(was);
+        Inv.hold(p, torch);
+        String err = Body.place(p, spot);
+        // Give back whatever it was holding (a pickaxe in the middle of mining).
+        int back = -1;
+        for (int i = 0; i < 9; i++) if (inv.getItem(i) == wasItem) back = i;
+        if (back >= 0) inv.selected = back;
+        else inv.selected = was;
+        lastTorchTick = tickCount;
+        if (err != null) lastTorchTick += 200;
     }
 
     private boolean wantsFood(ServerPlayer p) {
@@ -388,7 +530,12 @@ public final class Bot {
 
     /** Busy running away, or the mob it fights is close: no time to stop and eat. */
     private boolean inMelee(ServerPlayer p) {
-        if (fleeTicks > 0) return true;
+        if (fleeTicks > 0) {
+            for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(9), m -> m.isAlive() && m.getTarget() == p)) {
+                if (m.distanceTo(p) < 8) return true;
+            }
+            return fleeFrom != null && fleeFrom.distanceTo(p.position()) < 8;
+        }
         Entity t = fightTarget == null ? null : Actions.entity(p, fightTarget);
         return t != null && t.isAlive() && t.distanceTo(p) < 6;
     }
@@ -467,8 +614,12 @@ public final class Bot {
         } else if (p.getHealth() <= 6) {
             threats = threats(p, o).size();
         }
-        // Nearly dead with only fists, or outnumbered: back off and heal, but fight when cornered.
-        if (p.getHealth() <= 6 && fleeRounds < 3 && (Fight.weaponName(p) == null || threats >= 2)) {
+        // Nearly dead with only fists, outnumbered, or very low against a mob that is not almost dead itself:
+        // back off and heal (the eating reflex works during the retreat), but fight when cornered.
+        float hp = p.getHealth();
+        boolean nearlyDead = hp <= 4 && t.getHealth() > 4;
+        boolean weak = hp <= 6 && (Fight.weaponName(p) == null || threats >= 2 || t.getHealth() > 10);
+        if (fleeRounds < 4 && !(t instanceof Creeper) && (nearlyDead || weak)) {
             fleeRounds++;
             fleeFrom = t.position();
             fleeTicks = 60;
@@ -476,7 +627,8 @@ public final class Bot {
             if (System.currentTimeMillis() - lastFleeWarn > 30_000) {
                 lastFleeWarn = System.currentTimeMillis();
                 session.event(String.format(Locale.ROOT, "Backing off from a %s, health %.0f/20%s.", t.getName().getString(), p.getHealth(),
-                        Fight.weaponName(p) == null ? " and no weapon. Get a sword (stone is cheap) and some food" : ", too many of them"), true);
+                        Fight.weaponName(p) == null ? " and no weapon. Get a sword (stone is cheap) and some food"
+                                : threats >= 2 ? ", too many of them" : ", too hurt to win this one. Eat and heal before fighting again"), true);
             }
             return true;
         }
@@ -584,6 +736,44 @@ public final class Bot {
                         : rec.follow && rec.goalActive && !rec.goal.isBlank() ? "idle, staying here while you work on your goal (call follow to go with " + rec.ownerName + ")"
                         : rec.follow ? "idle, staying here for now, you walk back to " + rec.ownerName + " a few seconds after your turn ends"
                         : "idle, staying put",
-                hostiles(p), ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000);
+                hostiles(p), ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000) + hints(p);
+    }
+
+    /** Problems worth acting on before they kill it, so the model plans around them instead of finding out the hard way. */
+    private String hints(ServerPlayer p) {
+        List<String> h = new ArrayList<>();
+        var inv = p.getInventory();
+        int food = 0, torches = 0;
+        boolean pick = false;
+        String worn = null;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack s = inv.getItem(i);
+            if (s.isEmpty()) continue;
+            if (BotCompat.nutrition(s) > 0 && !BotCompat.harmfulFood(s)) food += s.getCount();
+            if (s.is(net.minecraft.world.item.Items.TORCH)) torches += s.getCount();
+            if (s.getItem() instanceof net.minecraft.world.item.PickaxeItem) pick = true;
+            if (s.isDamageableItem() && s.getMaxDamage() > 0 && s.getMaxDamage() - s.getDamageValue() < Math.max(8, s.getMaxDamage() / 10)
+                    && (s.getItem() instanceof net.minecraft.world.item.TieredItem)) {
+                worn = Inv.id(s.getItem()).replace("minecraft:", "");
+            }
+        }
+        if (food == 0) h.add("no food at all: hunt (attack cow, pig, sheep or chicken), fish, or farm before you get hungry");
+        else if (p.getFoodData().getFoodLevel() <= 6) h.add("food " + p.getFoodData().getFoodLevel() + ", you cannot sprint and do not heal, eat now");
+        if (p.getHealth() <= 8) h.add("health low, avoid fights until you healed (eat until food is full, then wait)");
+        if (p.getArmorValue() == 0) h.add("no armor");
+        if (!pick) h.add("no pickaxe");
+        if (worn != null) h.add("your " + worn + " is about to break, make a new one");
+        if (Inv.freeSlots(p) <= 3) h.add("inventory almost full, store things in a chest or drop junk");
+        var lvl = p.serverLevel();
+        long t = lvl.getDayTime() % 24000;
+        if (lvl.dimensionType().hasSkyLight() && t >= 10500 && t < 12500) {
+            h.add("night starts in about " + (12500 - t) / 20 + " s, get near " + rec.ownerName + ", a shelter or a bed");
+        }
+        BlockPos feet = p.blockPosition();
+        if (lvl.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, feet) <= 3 && lvl.getBrightness(net.minecraft.world.level.LightLayer.SKY, feet) <= 7 && torches == 0) {
+            h.add("dark here and you have no torches (coal or charcoal plus a stick make 4)");
+        }
+        if (p.isEyeInFluid(FluidTags.WATER) && !waterBreathing(p)) h.add("under water, air " + Math.max(0, p.getAirSupply()) + "/" + p.getMaxAirSupply());
+        return h.isEmpty() ? "" : "\n[Watch out: " + String.join("; ", h) + ".]";
     }
 }

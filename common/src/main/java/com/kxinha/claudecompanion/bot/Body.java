@@ -84,6 +84,7 @@ final class Body {
                     why.append("could not break ").append(Inv.id(s.getBlock())).append(" (protected or not allowed)");
                     return -1;
                 }
+                remember(p, s);
                 return 1;
             }
             lvl.destroyBlockProgress(p.getId(), pos, (int) (progress * 10f));
@@ -93,6 +94,18 @@ final class Body {
                 return -1;
             }
             return 0;
+        }
+
+        /** Ground it digs out is remembered so fill_holes can put it back later. Trees and plants are not holes. */
+        private void remember(ServerPlayer p, BlockState s) {
+            if (s.is(net.minecraft.tags.BlockTags.LOGS) || s.is(net.minecraft.tags.BlockTags.LEAVES) || s.getCollisionShape(p.serverLevel(), pos).isEmpty()) return;
+            if (!new World(p.serverLevel()).natural(s)) return;
+            BotManager m = BotManager.get();
+            Bot b = m == null ? null : m.byPlayer(p.getUUID());
+            if (b == null) return;
+            b.dug.remove(pos.asLong());
+            b.dug.add(pos.asLong());
+            if (b.dug.size() > 4000) b.dug.remove(b.dug.iterator().next());
         }
 
         void cancel(ServerPlayer p) {

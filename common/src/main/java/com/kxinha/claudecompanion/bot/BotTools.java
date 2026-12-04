@@ -81,6 +81,15 @@ public final class BotTools {
                         "x2", "integer", "Second corner X", "y2", "integer", "Second corner Y", "z2", "integer", "Second corner Z",
                         "mode", "string", "fill (every block, default), hollow (closed shell), walls (four sides only), floor (bottom layer) or roof (top layer). At most 512 blocks."),
                 "item", "x1", "y1", "z1", "x2", "y2", "z2"));
+        a.add(tool("fish", "Fish with a fishing rod: finds open water nearby, stands on the shore next to it, casts into the water and reels in "
+                        + "when a fish bites, again and again. Never fish on dry ground with use_item.",
+                props("count", "integer", "How many fish to catch, default 10, max 64.",
+                        "radius", "integer", "How far to look for water, default 32, max 64.")));
+        a.add(tool("fill_holes", "Fill the holes you dug in the ground nearby (mining, digging paths) with dirt or cobblestone, bottom up, "
+                        + "so the land around the base looks as before. Holes open to the sky only, unless tunnels is true.",
+                props("radius", "integer", "Default 16, max 48.",
+                        "item", "string", "Block to fill with, default any dirt, cobblestone or similar you carry.",
+                        "tunnels", "boolean", "Also fill dug cells deep underground (tunnels, caves)."))); 
         a.add(tool("eat", "Eat food from your inventory now. You also eat by yourself when hungry.",
                 props("item", "string", "Food to eat, default the best one.")));
         a.add(tool("equip", "Hold an item in your main hand or offhand, or wear armor.",
@@ -117,7 +126,7 @@ public final class BotTools {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
                     "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
-                    "finish_goal", "set_notes" -> true;
+                    "finish_goal", "set_notes", "fish", "fill_holes" -> true;
             default -> false;
         };
     }
@@ -407,6 +416,33 @@ public final class BotTools {
                 String q = str(a, "item", "");
                 String t = str(a, "target", "");
                 return new Actions.UseEntity(Actions.entityFilter(t), t, q.isEmpty() ? null : Inv.itemFilter(q));
+            }
+            case "fish" -> {
+                return new Actions.Fish(clamp(integer(a, "count", 10), 1, 64), clamp(integer(a, "radius", 32), 8, 64));
+            }
+            case "fill_holes" -> {
+                String q = str(a, "item", "");
+                Predicate<ItemStack> dirt = st -> st.is(net.minecraft.world.item.Items.DIRT);
+                Predicate<ItemStack> f = !q.isBlank() ? Inv.itemFilter(q) : Inv.find(p, dirt) >= 0 ? dirt : Inv.JUNK;
+                if (Inv.find(p, f) < 0) return new Err(q.isBlank() ? "You carry no dirt, cobblestone or similar block to fill with." : "You have no " + q + ".");
+                int r = clamp(integer(a, "radius", 16), 2, 48);
+                boolean tunnels = bool(a, "tunnels", false);
+                var lvl = p.serverLevel();
+                java.util.List<BlockPos> spots = new java.util.ArrayList<>();
+                for (long l : b.dug) {
+                    BlockPos c = BlockPos.of(l);
+                    if (c.distSqr(p.blockPosition()) > (double) r * r) continue;
+                    var st = lvl.getBlockState(c);
+                    if (!st.canBeReplaced()) continue;
+                    if (!tunnels && lvl.getBrightness(net.minecraft.world.level.LightLayer.SKY, c) == 0) continue;
+                    spots.add(c);
+                }
+                if (spots.isEmpty()) return text("No holes of yours to fill within " + r + " blocks" + (tunnels ? "" : " (open to the sky; tunnels true also fills tunnels)") + ".", false);
+                spots.sort(java.util.Comparator.<BlockPos>comparingInt(c -> c.getY()).thenComparingDouble(c -> c.distSqr(p.blockPosition())));
+                if (spots.size() > Actions.Build.MAX) spots = new java.util.ArrayList<>(spots.subList(0, Actions.Build.MAX));
+                int have = Inv.count(p, f);
+                if (have < spots.size()) spots = new java.util.ArrayList<>(spots.subList(0, have));
+                return new Actions.Build(f, q.isBlank() ? "dirt or cobblestone" : q, spots);
             }
             case "container" -> {
                 String op = str(a, "action", "list").toLowerCase(Locale.ROOT);
