@@ -173,6 +173,19 @@ while True:
             log('CONFIG KICK', texts(data))
             break
     else:
+        # Skins: a textures property in player info, printed with the skin url and whether Mojang signed it.
+        j = data.find(b'\x08textures')
+        while j >= 0:
+            vl, k = rvarint(data, j + 9)
+            value = data[k:k + vl].decode('ascii', 'replace')
+            signed = k + vl < len(data) and data[k + vl] == 1
+            try:
+                import base64
+                tex = json.loads(base64.b64decode(value))['textures'].get('SKIN', {}).get('url', '?')
+            except Exception:
+                tex = '?'
+            log('SKIN', tex, 'signed' if signed else 'UNSIGNED')
+            j = data.find(b'\x08textures', k + vl)
         if n == 'keep_alive':
             send(pid('play', 'serverbound', 'keep_alive'), data)
         elif n == 'ping':

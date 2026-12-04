@@ -36,6 +36,11 @@ public final class Config {
     public static volatile boolean botDigForPaths = true;
     public static volatile int botMaxPathNodes = 40000;
     public static volatile boolean botSprint = true;
+    public static volatile boolean botUseBow = true;
+    public static volatile boolean botUseShield = true;
+    public static volatile int botDeathMemory = 5;
+    /** Skin of new companions: claude, none, or a Minecraft player name. */
+    public static volatile String botSkin = "claude";
     /** never, dimension or far. */
     public static volatile String botTeleport = "never";
     public static volatile int botTeleportDistance = 48;
@@ -84,6 +89,11 @@ public final class Config {
             botDigForPaths = parseBool(p.getProperty("botDigForPaths"), botDigForPaths);
             botMaxPathNodes = clamp(parseInt(p.getProperty("botMaxPathNodes"), botMaxPathNodes), 2000, 400000);
             botSprint = parseBool(p.getProperty("botSprint"), botSprint);
+            botUseBow = parseBool(p.getProperty("botUseBow"), botUseBow);
+            botUseShield = parseBool(p.getProperty("botUseShield"), botUseShield);
+            botDeathMemory = clamp(parseInt(p.getProperty("botDeathMemory"), botDeathMemory), 0, 20);
+            String skin = p.getProperty("botSkin", botSkin).trim();
+            if (skin.equalsIgnoreCase("claude") || skin.equalsIgnoreCase("none") || skin.matches("[A-Za-z0-9_]{3,16}")) botSkin = skin;
             String tp = p.getProperty("botTeleport", botTeleport).trim().toLowerCase(java.util.Locale.ROOT);
             if (tp.equals("never") || tp.equals("dimension") || tp.equals("far")) botTeleport = tp;
             botTeleportDistance = clamp(parseInt(p.getProperty("botTeleportDistance"), botTeleportDistance), 12, 512);
@@ -151,6 +161,15 @@ public final class Config {
                 "Path search limit per leg (2000 to 400000). Higher finds longer paths but costs more server time.");
         entry(b, "botSprint", String.valueOf(botSprint),
                 "Sprint on long straight paths.");
+        entry(b, "botUseBow", String.valueOf(botUseBow),
+                "Shoot creepers, skeletons, flying mobs and mobs it cannot reach with a bow, when it carries one with arrows.");
+        entry(b, "botUseShield", String.valueOf(botUseShield),
+                "Put a carried shield in the off hand and raise it between swings, against arrows and when cornered by a creeper.");
+        entry(b, "botDeathMemory", String.valueOf(botDeathMemory),
+                "How many recent deaths (cause, place, what it was doing) are shown to the bot every turn so it avoids repeating them (0 to 20, 0 turns it off).");
+        entry(b, "botSkin", botSkin,
+                "Skin of new companions. claude (default) is the Claude skin, none the default Steve or Alex look, or a Minecraft player name to copy that skin.",
+                "Change the skin of the current companion in game with /claude bot skin <claude|none|player name>.");
         entry(b, "botTeleport", botTeleport,
                 "never (default) means the bot always walks, like a real player, and never jumps to you on its own.",
                 "dimension lets it teleport to you only when you are in another dimension and it is following you.",

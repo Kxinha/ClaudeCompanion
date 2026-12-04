@@ -118,6 +118,7 @@ public final class ClaudeCompanion {
                             for (String s : BotManager.BOT_SUBS) opts.add("bot " + s);
                             for (String m : SessionManager.MODELS) opts.add("bot model " + m);
                             for (String e : SessionManager.EFFORTS) opts.add("bot effort " + e);
+                            for (String k : List.of("claude", "none")) opts.add("bot skin " + k);
                             for (String s : opts) {
                                 int rs = spaces(rem);
                                 if (s.startsWith(rem) && (spaces(s) == rs || s.startsWith("goal ") && rs >= 1)) builder.suggest(s);

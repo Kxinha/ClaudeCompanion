@@ -45,6 +45,16 @@ public final class BotManager {
         String notes = "";
         boolean active = true;
         boolean follow = true;
+        /** claude, none, or the player name the skin was copied from. */
+        String skin = "claude";
+        String skinValue = "";
+        String skinSignature = "";
+        /** Most recent last. */
+        List<String> deaths = new ArrayList<>();
+    }
+
+    static int maxDeaths() {
+        return Math.max(1, Config.botDeathMemory);
     }
 
     private final MinecraftServer server;
@@ -199,7 +209,7 @@ public final class BotManager {
         if (server.getPlayerList().getPlayer(r.uuid) != null) return;
         try {
             boolean known = Files.exists(server.getWorldPath(LevelResource.PLAYER_DATA_DIR).resolve(r.uuid + ".dat"));
-            ServerPlayer p = BotCompat.spawn(server, owner.serverLevel(), new GameProfile(r.uuid, r.name));
+            ServerPlayer p = BotCompat.spawn(server, owner.serverLevel(), Skins.profile(r));
             p.setGameMode(GameType.SURVIVAL);
             if (bring || !known) Actions.teleportNear(p, owner);
             bots.computeIfAbsent(r.owner, k -> new Bot(server, this, r));
@@ -270,7 +280,7 @@ public final class BotManager {
     // Commands
 
     public static final List<String> COMMANDS = List.of("spawn", "despawn", "goal", "bot");
-    public static final List<String> BOT_SUBS = List.of("help", "status", "stop", "new", "follow", "stay", "model", "effort");
+    public static final List<String> BOT_SUBS = List.of("help", "status", "stop", "new", "follow", "stay", "model", "effort", "skin");
 
     public static boolean isCommand(String first) {
         return COMMANDS.contains(first);
@@ -343,11 +353,13 @@ public final class BotManager {
             if (old != null) old.session.close();
             r = null;
         }
+        boolean created = r == null;
         if (r == null) {
             r = new Record();
             r.owner = player.getUUID();
             r.name = name;
             r.uuid = UUID.nameUUIDFromBytes(("ClaudeCompanionBot:" + player.getUUID() + ":" + name.toLowerCase(Locale.ROOT)).getBytes(StandardCharsets.UTF_8));
+            r.skin = Skins.isPlayerName(Config.botSkin) ? "claude" : Config.botSkin.toLowerCase(Locale.ROOT);
             synchronized (records) {
                 records.add(r);
             }
@@ -355,7 +367,9 @@ public final class BotManager {
         r.ownerName = player.getGameProfile().getName();
         r.active = true;
         save();
+        boolean fresh = created && Skins.isPlayerName(Config.botSkin);
         placeInWorld(r, player, true);
+        if (fresh) setSkin(player, r, Config.botSkin);
         Bot b = bots.get(player.getUUID());
         if (b != null) {
             info(player, r.name + " joined, playing in survival with model " + show(Config.botModel) + " and effort " + show(Config.botEffort) + ".");
@@ -409,6 +423,7 @@ public final class BotManager {
     }
 
     private void bot(ServerPlayer player, Record r, Bot b, String text) {
+        String[] raw = text.trim().split("\\s+");
         String[] parts = text.toLowerCase(Locale.ROOT).split("\\s+");
         String sub = parts[0];
         String arg = parts.length > 1 ? parts[1] : null;
@@ -444,6 +459,23 @@ public final class BotManager {
             }
             case "", "help" -> {
                 help(player);
+                return;
+            }
+            case "skin" -> {
+                if (r == null) {
+                    info(player, "Spawn a companion first with /claude spawn.");
+                    return;
+                }
+                if (arg == null) {
+                    info(player, r.name + " uses the " + (r.skin.equals("claude") || r.skin.equals("none") ? r.skin : r.skin + " player") + " skin. Use /claude bot skin <claude|none|player name>.");
+                    return;
+                }
+                String v = raw.length > 1 ? raw[1] : arg;
+                if (!v.equalsIgnoreCase("claude") && !v.equalsIgnoreCase("none") && !Skins.isPlayerName(v)) {
+                    info(player, "Use claude, none, or a Minecraft player name (3 to 16 letters, digits or underscores).");
+                    return;
+                }
+                setSkin(player, r, v);
                 return;
             }
             default -> { }
@@ -487,11 +519,66 @@ public final class BotManager {
         }
     }
 
+    /** Changes the companion's skin and brings it back in so every client sees it. Player names are looked up at Mojang first. */
+    private void setSkin(ServerPlayer player, Record r, String skin) {
+        if (!Skins.isPlayerName(skin)) {
+            r.skin = skin.toLowerCase(Locale.ROOT);
+            r.skinValue = "";
+            r.skinSignature = "";
+            save();
+            reloadSkin(r);
+            info(player, r.name + " now uses the " + (r.skin.equals("none") ? "default" : "Claude") + " skin.");
+            return;
+        }
+        info(player, "Looking up " + skin + "'s skin at Mojang...");
+        UUID owner = player.getUUID();
+        Thread t = new Thread(() -> {
+            String[] got;
+            String err;
+            try {
+                got = Skins.fetch(skin);
+                err = null;
+            } catch (Exception e) {
+                got = null;
+                err = e.getMessage();
+            }
+            String[] res = got;
+            String why = err;
+            server.execute(() -> {
+                ServerPlayer o = server.getPlayerList().getPlayer(owner);
+                if (res == null) {
+                    if (o != null) o.sendSystemMessage(Msg.error("Could not get the skin of " + skin + ": " + why));
+                    return;
+                }
+                r.skin = res[0];
+                r.skinValue = res[1];
+                r.skinSignature = res[2];
+                save();
+                reloadSkin(r);
+                if (o != null) info(o, r.name + " now wears " + res[0] + "'s skin.");
+            });
+        }, "claudecompanion-skin");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Clients keep the skin from when the player joined, so the bot leaves and comes back in at the same spot. */
+    private void reloadSkin(Record r) {
+        ServerPlayer p = server.getPlayerList().getPlayer(r.uuid);
+        ServerPlayer owner = server.getPlayerList().getPlayer(r.owner);
+        if (p == null || owner == null || !r.active || p.isDeadOrDying()) return;
+        Bot b = bots.get(r.owner);
+        if (b != null) b.stopCurrent(p, "changing skin");
+        removePlayer(p, "changing skin");
+        placeInWorld(r, owner, false);
+    }
+
     private void help(ServerPlayer player) {
         info(player, "/claude spawn [name] calls your companion, /claude despawn sends them away.");
         info(player, "Chat normally to talk to them. With other people online, start with their name or @bot.");
         info(player, "/claude goal <text> gives a goal (for example get every advancement), /claude goal pause|resume|clear.");
         info(player, "/claude bot model <sonnet|haiku|...> and /claude bot effort <low|medium|...> pick their brain.");
+        info(player, "/claude bot skin <claude|none|player name> changes their skin.");
         info(player, "/claude bot status|stop|follow|stay|new.");
     }
 

@@ -58,7 +58,13 @@ public final class Bot {
     private long lastLowHealthWarn;
     private long lastHungryWarn;
     private Set<String> advancements;
-    private int tickCount;
+    int tickCount;
+    /** Last tick the fight code ran, and whether it raised a shield or drew a bow that must be put down after. */
+    int combatTick;
+    boolean combatUsing;
+    /** Shield stays up until this tick, facing shieldFrom: an arrow is on its way. */
+    int shieldUntil;
+    Vec3 shieldFrom;
     private final List<Object[]> later = new ArrayList<>();
     volatile String lastDeath = "";
     /** The fake player is in the world. Updated every tick, read by the session thread. */
@@ -169,6 +175,10 @@ public final class Bot {
         try {
             brain(p);
             keepAir(p);
+            if (combatUsing && combatTick < tickCount) {
+                combatUsing = false;
+                if (p.isUsingItem() && (Fight.blocking(p) || p.getUseItem().getItem() instanceof net.minecraft.world.item.BowItem)) p.stopUsingItem();
+            }
         } catch (RuntimeException e) {
             ClaudeCompanion.LOG.warn("Claude Companion bot tick failed", e);
             Action a = action;
@@ -188,6 +198,7 @@ public final class Bot {
             String msg = src != null ? src.getLocalizedDeathMessage(p).getString() : p.getCombatTracker().getDeathMessage().getString();
             lastDeath = msg;
             Action a = action;
+            rememberDeath(p, msg, a);
             if (a != null) {
                 a.fail("I died");
                 a.reported.set(true);
@@ -205,6 +216,54 @@ public final class Bot {
             ServerPlayer n = BotCompat.respawn(p);
             lastHealth = n.getHealth();
         }
+    }
+
+    /** What it carried a moment ago; at death the items are already on the ground. */
+    private String loadout = "nothing";
+
+    private static String loadout(ServerPlayer p) {
+        String weapon = Fight.weaponName(p);
+        int armor = 0;
+        for (ItemStack s : p.getArmorSlots()) if (!s.isEmpty()) armor++;
+        return (weapon == null ? "no weapon" : weapon) + ", " + armor + " armor pieces" + (Fight.hasShield(p) ? ", a shield" : "")
+                + (Fight.bowSlot(p) >= 0 ? ", a bow" : "");
+    }
+
+    /** Keeps the last deaths with what was going on, shown every turn so it can avoid the same mistake. */
+    private void rememberDeath(ServerPlayer p, String msg, Action a) {
+        String doing = a != null && !a.done() ? a.describe() : fightTarget != null ? "fighting" : "idle";
+        long time = p.serverLevel().getDayTime();
+        String entry = String.format(Locale.ROOT, "day %d %s, %s at %s in %s %s, while %s, had %s",
+                time / 24000, (time % 24000) < 12500 ? "daytime" : "night", msg, Actions.fmt(p.blockPosition()),
+                biome(p), p.serverLevel().dimension().location().getPath(), doing, loadout);
+        synchronized (rec) {
+            if (rec.deaths == null) rec.deaths = new ArrayList<>();
+            rec.deaths.add(entry);
+            while (rec.deaths.size() > BotManager.maxDeaths()) rec.deaths.remove(0);
+        }
+        manager.save();
+    }
+
+    static String biome(ServerPlayer p) {
+        return p.serverLevel().getBiome(p.blockPosition()).unwrapKey()
+                .map(k -> k.location().toString().replace("minecraft:", "")).orElse("unknown biome");
+    }
+
+    /** Hostile mobs within 16 blocks, grouped by kind, closest first, for the status line. */
+    private static String hostiles(ServerPlayer p) {
+        java.util.Map<String, Integer> count = new java.util.LinkedHashMap<>();
+        List<Mob> near = p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(16),
+                m -> m.isAlive() && m instanceof Enemy && m.distanceTo(p) <= 16);
+        if (near.isEmpty()) return "no monsters within 16 blocks";
+        near.sort(java.util.Comparator.comparingDouble(m -> m.distanceTo(p)));
+        for (Mob m : near) count.merge(m.getName().getString().toLowerCase(Locale.ROOT), 1, Integer::sum);
+        StringBuilder b = new StringBuilder("monsters near: ");
+        int i = 0;
+        for (var e : count.entrySet()) {
+            if (i++ > 0) b.append(", ");
+            b.append(e.getValue()).append(' ').append(e.getKey());
+        }
+        return b.append(String.format(Locale.ROOT, " (closest %.0f blocks)", near.get(0).distanceTo(p))).toString();
     }
 
     private void reportFinished() {
@@ -231,11 +290,13 @@ public final class Bot {
         p.xxa = 0;
         p.setJumping(false);
 
+        if (tickCount % 10 == 0) loadout = loadout(p);
         watchHealth(p);
         if (tickCount % 40 == 0) watchAdvancements(p);
         if (tickCount % 100 == 0) {
             String worn = Inv.equipBestArmor(p);
             if (worn != null) session.event("Put on " + worn.replace("minecraft:", ""), false);
+            if (Config.botUseShield && Inv.equipShield(p)) session.event("Put a shield in my off hand, it goes up by itself in fights.", false);
         }
 
         Action a = action;
@@ -341,7 +402,16 @@ public final class Bot {
         ServerPlayer o = owner();
         if (fleeTicks > 0 && fleeFrom != null) {
             fleeTicks--;
-            if (!runFrom(p, fleeFrom, o)) fleeTicks = 0;
+            if (!runFrom(p, fleeFrom, o)) {
+                if (Fight.hasShield(p)) {
+                    // Cornered: face it behind the shield, which stops most of a blast.
+                    combatTick = tickCount;
+                    Body.lookAt(p, fleeFrom);
+                    Fight.guard(this, p, true);
+                    return true;
+                }
+                fleeTicks = 0;
+            }
             return true;
         }
         for (Creeper c : p.serverLevel().getEntitiesOfClass(Creeper.class, p.getBoundingBox().inflate(5))) {
@@ -410,6 +480,13 @@ public final class Bot {
             }
             return true;
         }
+        if (t instanceof Creeper && !Fight.wantsBow(p, t, fightChase)) {
+            // Out of arrows or out of sight: never walk up to a creeper.
+            fightTarget = null;
+            ignoreUntil.put(t.getUUID(), tickCount + 100);
+            nav.stop(p);
+            return false;
+        }
         fightTicks++;
         if (!Fight.tick(this, p, t, fightChase, false)) {
             ignoreUntil.put(t.getUUID(), tickCount + 200);
@@ -425,8 +502,9 @@ public final class Bot {
         LivingEntity hurtBy = p.getLastHurtByMob();
         LivingEntity ownerHit = o != null && o.level() == p.level() && o.tickCount - o.getLastHurtMobTimestamp() < 100 ? o.getLastHurtMob() : null;
         List<LivingEntity> out = new ArrayList<>();
+        boolean bow = Fight.bowSlot(p) >= 0;
         for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(24),
-                m -> m.isAlive() && !(m instanceof Creeper) && !ignoreUntil.containsKey(m.getUUID()))) {
+                m -> m.isAlive() && (bow || !(m instanceof Creeper)) && !ignoreUntil.containsKey(m.getUUID()))) {
             if (!Actions.attackable(this, m, p) || m instanceof IronGolem) continue;
             double d = m.distanceTo(p);
             LivingEntity tg = m.getTarget();
@@ -439,7 +517,7 @@ public final class Bot {
     }
 
     /** Runs away from a spot, towards the owner when that is away too, around holes and lava. False when cornered. */
-    private boolean runFrom(ServerPlayer p, Vec3 from, ServerPlayer o) {
+    boolean runFrom(ServerPlayer p, Vec3 from, ServerPlayer o) {
         Vec3 away = p.position().subtract(from);
         double ax = away.x, az = away.z;
         if (Math.hypot(ax, az) < 0.1) {
@@ -475,6 +553,13 @@ public final class Bot {
 
     // Info for prompts and status
 
+    private static String ranged(ServerPlayer p) {
+        int arrows = Fight.arrows(p);
+        boolean bow = Fight.bowSlot(p) >= 0;
+        String s = bow ? ", bow with " + arrows + " arrows" : arrows > 0 ? ", " + arrows + " arrows but no bow" : "";
+        return s + (Fight.hasShield(p) ? ", shield in off hand" : "");
+    }
+
     /** One line describing the bot, for the prompt. Server thread. */
     String statusLine() {
         ServerPlayer p = player();
@@ -489,15 +574,16 @@ public final class Bot {
         else ownerText = String.format(Locale.ROOT, "%s is %.0f blocks away at %s", rec.ownerName, p.distanceTo(o), Actions.fmt(o.blockPosition()));
         long time = p.serverLevel().getDayTime();
         return String.format(Locale.ROOT,
-                "[You: %s at %s in %s, health %.0f/20, food %d/20, xp level %d, holding %s, %s, %d free slots, %s. %s. Time %d (%s), day %d.]",
-                rec.name, Actions.here(p), p.serverLevel().dimension().location(), p.getHealth(), p.getFoodData().getFoodLevel(),
+                "[You: %s at %s in %s (%s), health %.0f/20, food %d/20, xp level %d, holding %s, %s%s, %d free slots, %s. %s. %s. Time %d (%s), day %d.]",
+                rec.name, Actions.here(p), p.serverLevel().dimension().location(), biome(p), p.getHealth(), p.getFoodData().getFoodLevel(),
                 p.experienceLevel, held.isEmpty() ? "nothing" : held.getCount() + " " + Inv.id(held.getItem()).replace("minecraft:", ""),
                 weapon == null ? "NO WEAPON (fists are very slow, craft a sword soon)" : "best weapon " + weapon,
+                ranged(p),
                 Inv.freeSlots(p), a != null && !a.done() ? "doing " + a.describe()
                         : followsWhenIdle() ? "following " + rec.ownerName + " because you have nothing else to do"
                         : rec.follow && rec.goalActive && !rec.goal.isBlank() ? "idle, staying here while you work on your goal (call follow to go with " + rec.ownerName + ")"
                         : rec.follow ? "idle, staying here for now, you walk back to " + rec.ownerName + " a few seconds after your turn ends"
                         : "idle, staying put",
-                ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000);
+                hostiles(p), ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000);
     }
 }

@@ -8,15 +8,22 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.FlyingMob;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Blaze;
+import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.RangedAttackMob;
+import net.minecraft.world.item.BowItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ShieldItem;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Melee like a decent player: the weapon with the best damage per second, a straight run at the target when the ground
- * is safe (the path finder only for obstacles), and jump hits for critical damage.
+ * Fights like a decent player: the weapon with the best damage per second, a straight run at the target when the ground
+ * is safe (the path finder only for obstacles), jump hits for critical damage, a shield raised between swings and
+ * against arrows, and a bow for creepers, skeletons, flying mobs and anything it cannot walk up to.
  */
 final class Fight {
     private Fight() {}
@@ -109,6 +116,44 @@ final class Fight {
         return true;
     }
 
+    /**
+     * Some mob is about to shoot at it: a bow or crossbow drawn its way. Faces the closest one, since a shield only
+     * stops what comes from the front.
+     */
+    static boolean incoming(Bot b, ServerPlayer p, LivingEntity target, boolean turn) {
+        if (!hasShield(p)) return false;
+        net.minecraft.world.entity.Mob shooter = null;
+        for (net.minecraft.world.entity.Mob m : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.Mob.class,
+                p.getBoundingBox().inflate(24), m -> m instanceof RangedAttackMob && m.isAlive() && m.getTarget() == p
+                        && m.isUsingItem() && m.getTicksUsingItem() >= 15 && m.hasLineOfSight(p))) {
+            if (shooter == null || m.distanceTo(p) < shooter.distanceTo(p)) shooter = m;
+        }
+        if (shooter != null) {
+            // Mobs loose at about 20 ticks of drawing and a shield needs 5 to work: up a moment before the shot,
+            // down once the arrow has landed, and walk on at full speed in between.
+            int flight = (int) Math.ceil(shooter.distanceTo(p) / 2.5);
+            b.shieldUntil = Math.max(b.shieldUntil, b.tickCount + Math.max(0, 20 - shooter.getTicksUsingItem()) + flight + 2);
+            b.shieldFrom = shooter.position();
+        }
+        Vec3 eye = p.getEyePosition();
+        for (net.minecraft.world.entity.projectile.AbstractArrow a : p.serverLevel().getEntitiesOfClass(
+                net.minecraft.world.entity.projectile.AbstractArrow.class, p.getBoundingBox().inflate(14))) {
+            Vec3 v = a.getDeltaMovement();
+            if (a.getOwner() == p || v.lengthSqr() < 0.25) continue;
+            Vec3 to = eye.subtract(a.position());
+            double t = to.dot(v) / v.lengthSqr();
+            if (t <= 0 || t > 12) continue;
+            if (a.position().add(v.scale(t)).distanceTo(eye) < 2.0) {
+                b.shieldUntil = Math.max(b.shieldUntil, b.tickCount + 4);
+                b.shieldFrom = a.position();
+            }
+        }
+        if (b.tickCount >= b.shieldUntil) return false;
+        // A shield only stops what comes from the front. The mob in reach is about to be hit anyway.
+        if (turn && b.shieldFrom != null && reach(p, target) > REACH) Body.lookAt(p, b.shieldFrom);
+        return true;
+    }
+
     /** Room above the head for a jump. */
     static boolean headroom(ServerPlayer p) {
         return p.serverLevel().noCollision(p, p.getBoundingBox().move(0, 1.0, 0));
@@ -121,13 +166,176 @@ final class Fight {
         private int readyTicks;
         int navFails;
         int hits;
+        int shots;
+        /** Using the bow on this target; kept until it gets close, so it does not flip every tick. */
+        boolean ranged;
+        /** Running from a creeper to get room for the next shot. */
+        boolean retreat;
 
         void reset() {
             goalAt = null;
             sinceRepath = 0;
             readyTicks = 0;
             navFails = 0;
+            ranged = false;
+            retreat = false;
         }
+    }
+
+    // Shield
+
+    static boolean hasShield(ServerPlayer p) {
+        return Config.botUseShield && p.getOffhandItem().getItem() instanceof ShieldItem;
+    }
+
+    static boolean blocking(ServerPlayer p) {
+        return p.isUsingItem() && p.getUsedItemHand() == InteractionHand.OFF_HAND && p.getUseItem().getItem() instanceof ShieldItem;
+    }
+
+    /** Raises or lowers the shield. It only blocks from the 5th tick up, like for a player. */
+    static void guard(Bot b, ServerPlayer p, boolean up) {
+        boolean now = blocking(p);
+        if (up && !now && hasShield(p)) {
+            if (p.isUsingItem()) p.stopUsingItem();
+            p.gameMode.useItem(p, p.serverLevel(), p.getOffhandItem(), InteractionHand.OFF_HAND);
+            b.combatUsing = true;
+        } else if (!up && now) {
+            p.stopUsingItem();
+        }
+        if (blocking(p)) {
+            // A player walks at a fifth of the speed while using an item.
+            p.zza *= 0.2f;
+            p.setSprinting(false);
+        }
+    }
+
+    // Bow
+
+    /** Full power arrow speed in blocks per tick. */
+    static final double ARROW_SPEED = 3.0;
+
+    /** Inventory slot of a bow it can shoot with (it has arrows), or -1. */
+    static int bowSlot(ServerPlayer p) {
+        if (!Config.botUseBow) return -1;
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = p.getInventory().getItem(i);
+            if (s.getItem() instanceof BowItem && s.getMaxDamage() - s.getDamageValue() > 1 && !p.getProjectile(s).isEmpty()) return i;
+        }
+        return -1;
+    }
+
+    /** Arrows carried, for the status line. */
+    static int arrows(ServerPlayer p) {
+        int n = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = p.getInventory().getItem(i);
+            if (s.getItem() instanceof net.minecraft.world.item.ArrowItem) n += s.getCount();
+        }
+        ItemStack off = p.getOffhandItem();
+        if (off.getItem() instanceof net.minecraft.world.item.ArrowItem) n += off.getCount();
+        return n;
+    }
+
+    /** Mobs better shot than hit: creepers blow up, the others shoot back, fly or stand where it cannot walk. */
+    static boolean wantsBow(ServerPlayer p, LivingEntity t, Chase c) {
+        if (p.isInWater() || bowSlot(p) < 0 || !p.hasLineOfSight(t)) return false;
+        double d = p.distanceTo(t);
+        if (d > 40) return false;
+        if (t instanceof Creeper) return true;
+        if (c.ranged) return d > 3.5;
+        if (d < 6) return false;
+        if (t instanceof RangedAttackMob || t instanceof FlyingMob || t instanceof Blaze) return true;
+        double dy = t.getY() - p.getY();
+        return c.navFails > 0 || dy > 2.5 || dy < -4;
+    }
+
+    /** One tick with the bow: aim with drop and lead, draw to full power, shoot, and keep away from creepers. */
+    private static void shoot(Bot b, ServerPlayer p, LivingEntity t, Chase c) {
+        if (b.nav.state() == Nav.St.WORKING) b.nav.stop(p);
+        c.goalAt = null;
+        c.ranged = true;
+        if (!(p.getMainHandItem().getItem() instanceof BowItem)) {
+            if (p.isUsingItem()) p.stopUsingItem();
+            Inv.select(p, bowSlot(p));
+        }
+        double d = p.distanceTo(t);
+        double dx = t.getX() - p.getX(), dz = t.getZ() - p.getZ();
+        float[] aim = aim(p, t);
+        if (aim != null) Body.setRot(p, aim[0], aim[1]);
+        else Body.lookAt(p, t);
+        boolean creeper = t instanceof Creeper;
+        p.setSprinting(false);
+        // Creepers walk slower than a sprint: run off to about 10 blocks, then turn and shoot, like a player.
+        if (creeper && d < 6) c.retreat = true;
+        else if (d >= 10) c.retreat = false;
+        if (c.retreat) {
+            if (p.isUsingItem()) p.stopUsingItem();
+            if (b.runFrom(p, t.position(), b.owner())) return;
+            c.retreat = false;
+        }
+        if (aim != null) {
+            if (!p.isUsingItem()) {
+                p.gameMode.useItem(p, p.serverLevel(), p.getMainHandItem(), InteractionHand.MAIN_HAND);
+                b.combatUsing = true;
+            } else if (p.getTicksUsingItem() >= 20) {
+                p.releaseUsingItem();
+                c.shots++;
+            }
+        }
+        if ((aim == null || d > 28) && safeAhead(p, dx, dz, 2)) p.zza = 1;
+        if (p.isUsingItem()) p.zza *= 0.2f;
+        if (p.horizontalCollision && p.onGround()) p.setJumping(true);
+    }
+
+    /** Yaw and pitch that put a full power arrow on t, with the drop and where t will be, or null when out of range. */
+    static float[] aim(ServerPlayer p, LivingEntity t) {
+        Vec3 from = p.getEyePosition().subtract(0, 0.1, 0);
+        // Where it really moved last tick; the stored motion of a walking mob is already cut by ground friction.
+        Vec3 v = new Vec3(t.getX() - t.xo, t.getY() - t.yo, t.getZ() - t.zo);
+        double ty = t.getY() + t.getBbHeight() * 0.5;
+        double ax = t.getX(), ay = ty, az = t.getZ();
+        double[] sol = null;
+        for (int i = 0; i < 3; i++) {
+            sol = elevation(Math.hypot(ax - from.x, az - from.z), ay - from.y, ARROW_SPEED);
+            if (sol == null) return null;
+            ax = t.getX() + v.x * sol[1];
+            az = t.getZ() + v.z * sol[1];
+            ay = ty + (t.onGround() ? 0 : v.y * sol[1]);
+        }
+        sol = elevation(Math.hypot(ax - from.x, az - from.z), ay - from.y, ARROW_SPEED);
+        if (sol == null) return null;
+        float yaw = (float) (Math.toDegrees(Math.atan2(az - from.z, ax - from.x)) - 90.0);
+        return new float[]{yaw, (float) -sol[0]};
+    }
+
+    /** Elevation in degrees (low arc) and flight ticks for an arrow to pass h blocks away at dy height, or null. */
+    static double[] elevation(double h, double dy, double speed) {
+        double lo = -75, hi = 42;
+        if (fly(h, speed, hi)[0] < dy) return null;
+        for (int i = 0; i < 32; i++) {
+            double mid = (lo + hi) / 2;
+            if (fly(h, speed, mid)[0] < dy) lo = mid;
+            else hi = mid;
+        }
+        return new double[]{hi, fly(h, speed, hi)[1]};
+    }
+
+    /** Height and ticks of an arrow when it has flown h blocks sideways, with the game's drag and gravity. */
+    private static double[] fly(double h, double speed, double elevDeg) {
+        double a = Math.toRadians(elevDeg);
+        double vx = speed * Math.cos(a), vy = speed * Math.sin(a), x = 0, y = 0;
+        for (int t = 1; t <= 200; t++) {
+            double nx = x + vx, ny = y + vy;
+            if (nx >= h) {
+                double f = (h - x) / (nx - x);
+                return new double[]{y + (ny - y) * f, t - 1 + f};
+            }
+            x = nx;
+            y = ny;
+            vx *= 0.99;
+            vy = vy * 0.99 - 0.05;
+        }
+        return new double[]{-1e9, 200};
     }
 
     /**
@@ -135,6 +343,16 @@ final class Fight {
      * critical hit when there is room. Returns false when the path finder keeps failing to find a way to the target.
      */
     static boolean tick(Bot b, ServerPlayer p, LivingEntity t, Chase c, boolean dig) {
+        b.combatTick = b.tickCount;
+        if (wantsBow(p, t, c)) {
+            if (blocking(p)) p.stopUsingItem();
+            shoot(b, p, t, c);
+            return true;
+        }
+        if (c.ranged) {
+            c.ranged = false;
+            if (p.isUsingItem() && !blocking(p)) p.stopUsingItem();
+        }
         holdWeapon(p);
         double r = reach(p, t);
         double dx = t.getX() - p.getX(), dz = t.getZ() - p.getZ();
@@ -153,6 +371,8 @@ final class Fight {
             boolean falling = !p.onGround() && p.fallDistance > 0 && !inWater;
             boolean airborne = !p.onGround() && !inWater && !p.onClimbable();
             if (falling && strength >= 0.9f || !airborne && strength >= 0.95f && (!canCrit || c.readyTicks > 15)) {
+                // A player cannot swing while the shield is up.
+                if (blocking(p)) p.stopUsingItem();
                 p.setSprinting(false);
                 p.attack(t);
                 p.swing(InteractionHand.MAIN_HAND, true);
@@ -173,6 +393,8 @@ final class Fight {
             else if (p.horizontalCollision && p.onGround()) p.setJumping(true);
             // Jump a moment before the swing is ready, so the hit lands while falling.
             else if (canCrit && p.onGround() && r <= 3.6 && ticksLeft <= 6) p.setJumping(true);
+            // Shield up while the swing charges, down again just before the jump hit.
+            guard(b, p, r <= REACH + 1.0 && ticksLeft > 7 || incoming(b, p, t, true));
             c.navFails = 0;
             return true;
         }
@@ -183,6 +405,7 @@ final class Fight {
             c.sinceRepath = 0;
         }
         Nav.St st = b.nav.tick(p);
+        guard(b, p, incoming(b, p, t, false));
         if (horiz < 8 && sees) Body.lookAt(p, t);
         if (st == Nav.St.FAILED) {
             c.goalAt = null;

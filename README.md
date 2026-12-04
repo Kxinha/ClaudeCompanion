@@ -91,6 +91,7 @@ Claude replies in the language you write in.
 | `/claude bot stop` | Stops what it is doing and pauses the goal |
 | `/claude bot follow`, `stay` | Walk behind you now, or wait where it is |
 | `/claude bot new` | Fresh conversation for the bot (its notes and memory stay) |
+| `/claude bot skin <claude, none, player name>` | Changes its skin: the Claude skin (default), the default look, or a copy of any Minecraft player's skin |
 
 All of these show up with tab completion.
 
@@ -99,6 +100,12 @@ All of these show up with tab completion.
 **Playing.** The companion has no commands and no cheats. Everything comes from its own hands: it finds a path (digging through natural blocks and swimming when needed, never through builds), mines with the best tool it has and picks up the drops, crafts at a crafting table (making and placing one from its own wood when none is near), smelts in furnaces, opens chests, places and breaks blocks, builds walls, floors and roofs, explores to find what it needs, uses items, beds, doors and buttons, feeds and breeds animals, and hunts mobs. By reflex it eats when hungry and puts on better armor. When you sleep it takes a short nap out of the world so the night can be skipped.
 
 **Fighting.** Fights are handled by the mod itself every tick, not by Claude, so they are as fast with `haiku` as with `opus`. The companion holds its best weapon (by damage per second, so a sword beats an axe and anything beats fists), runs straight at the target when the ground is safe, and jumps before each swing so the hit lands as a critical hit. On its own it fights monsters that go after it or you, the mob that just shot or hit it, and monsters you are hitting. It runs from creepers about to blow and from Wardens, leaves iron golems alone, and when it is nearly dead without a weapon it backs off to eat before going back in. After a kill it picks up the loot. It tells Claude when it has no weapon, so the first thing it makes is a sword.
+
+With a bow and arrows it shoots creepers, skeletons, flying mobs and anything it cannot walk up to. It aims with the arrow drop and where the mob is going, draws to full power, and when a creeper gets close it sprints off to about 10 blocks and turns to shoot again, like a player. A shield it carries goes to its off hand by itself. It comes up between sword swings and a moment before a skeleton lets go of its arrow, and it goes down again right after so the companion keeps walking at full speed. It also faces a creeper behind the shield when it is cornered. While the shield is up it walks at a fifth of the speed, like a player.
+
+**Learning from deaths.** Every death is saved with the cause, the place and biome, the time, what it was doing and what it carried. The last 5 are shown to Claude every turn, so it can see a pattern (no armor, mining at night, skeletons in the open) and avoid it. `botDeathMemory` changes how many.
+
+**Skin.** The companion wears the Claude skin from SkinMC by default (classic arms). Minecraft only draws skins that Mojang has signed, so the mod carries the signed skin data (made through MineSkin), not the picture, and it works offline and on online mode servers. `/claude bot skin <player name>` copies the current skin of any Minecraft account through the Mojang API, and `/claude bot skin none` brings back the default look. Changing the skin makes the companion leave and come back in at the same spot, which is how every client sees the new skin.
 
 **Moving.** It never teleports. It walks, swims and digs everywhere like a player, with no distance limit: long trips are walked leg by leg as chunks load. With a goal it goes wherever the goal needs and stays there between steps. Without a goal it walks back to you a few seconds after it finishes something, unless you told it to stay. `/claude spawn` is the only way to pull it next to you on purpose.
 
@@ -182,6 +189,10 @@ The companion bot runs in `<game folder>/claudecompanion/bot` by default, so it 
 | `botDigForPaths` | `true` | Dig through natural blocks on the way. Builds are never dug |
 | `botMaxPathNodes` | `40000` | Path search limit per leg |
 | `botSprint` | `true` | Sprint on long straight paths |
+| `botUseBow` | `true` | Shoot creepers, skeletons, flying mobs and mobs it cannot reach when it has a bow and arrows |
+| `botUseShield` | `true` | Put a carried shield in the off hand and raise it against arrows, between swings and when cornered by a creeper |
+| `botDeathMemory` | `5` | Recent deaths shown to the companion every turn (0 to 20, 0 turns it off) |
+| `botSkin` | `claude` | Skin of new companions: `claude`, `none`, or a Minecraft player name. `/claude bot skin` changes the current one |
 | `botTeleport` | `never` | `never` always walks. `dimension` teleports to you only when you are in another dimension. `far` also teleports while following when it is farther than `botTeleportDistance`, like a tamed wolf |
 | `botTeleportDistance` | `48` | Distance for `botTeleport=far` |
 | `botFollowDistance` | `3` | How close it stays when following |
@@ -247,6 +258,8 @@ Every Minecraft version and loader is its own small Gradle project. They all com
 | `1.21.1/fabric/` | Fabric entry point, also used by Quilt, Fabric Loom 1.19 |
 
 ## Tested
+
+Version 1.3.0 was tested on a Forge 47.4.28 dedicated server for Minecraft 1.20.1 and a NeoForge 21.1.267 one for 1.21.1, with `tests/fakeclaude.py` standing in for `claude -p` and `tests/mcclient.py`, which now prints the skin each player has and whether Mojang signed it. Both servers sent the Claude skin signed. On Forge, `/claude bot skin jeb_` copied that skin and `claude` brought ours back. The skin data was checked against Mojang's public key and its picture matches the SkinMC file pixel for pixel. Every bow shot hit two archer skeletons that were strafing 12 blocks away, 3 arrows each, and both were dead in about 6 seconds. A still creeper 18 blocks away took 3 arrows. Two creepers, one spawned 4 blocks from it, were shot dead while it backed off, and it took no damage. Against two archer skeletons with an iron sword, it ended three fights with 16, 20 and 20 health with a shield and 7, 4 and 4 without one. Deaths showed up in the next prompt with the cause, the place and the gear it had. On NeoForge 1.21.1 the bow, creeper and shield fights gave the same results, and it ended all three at full health. The Fabric jars share this code and were built, not retested.
 
 Version 1.2.2 was tested the same way on Forge 1.20.1. With a stone sword every hit was a critical hit (3 hits per zombie instead of 4), and two zombies and a skeleton that started about 20 blocks away were dead in about 6 seconds while the companion lost 4.5 health. It picked the sword over a wooden axe and a pickaxe. Nearly dead with no weapon it ran 17 blocks, ate, then came back and won with its fists. It hunted three cows up to 40 blocks away and picked up all the leather and beef. `explore` found a villager on a hill 58 blocks away and listed the biomes, animals and exposed ores on the way. `build` made 3 high walls around a 5 by 5 area and then the roof, 73 blocks, all checked in the world. `craft` with only 3 logs and no table nearby made a table, placed it, and crafted a wooden pickaxe. 1.21.1 shares this code and was built, not retested in game.
 
