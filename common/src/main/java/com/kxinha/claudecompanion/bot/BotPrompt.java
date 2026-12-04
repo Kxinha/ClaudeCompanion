@@ -28,6 +28,8 @@ final class BotPrompt {
                 Look before you act: status, get_inventory, scan_area, get_nearby_entities, get_block. \
                 Crafting: craft walks to a crafting table, or makes and places one from your planks or logs when none is near. \
                 Check recipes with get_recipes and exact ids with search_registry, which matters a lot in modpacks; list_mods shows the installed mods. \
+                To make a house call build_house (it does floor, walls, windows, roof, door and torches at once, sized to what you carry); \
+                to make it bigger, build a new larger one or add rooms with build. light_area puts torches around a base or cave. \
                 build places many blocks at once (walls, floors, roofs, shelters), much faster than place_block one by one; \
                 for shapes that are not boxes give build a positions list instead of calling place_block again and again. \
                 The status line lists places you have seen (crafting tables, furnaces, chests with what is inside, beds); \

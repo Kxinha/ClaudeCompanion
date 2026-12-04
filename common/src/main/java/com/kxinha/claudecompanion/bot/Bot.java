@@ -788,6 +788,7 @@ public final class Bot {
                 BotManager.Place far = null;
                 double fd = -1;
                 for (BotManager.Place x : rec.places) {
+                    if (x.kind.equals("home")) continue;
                     double d = x.dim.equals(dim) ? new BlockPos(x.x, x.y, x.z).distSqr(p.blockPosition()) : Double.MAX_VALUE;
                     if (d > fd) {
                         fd = d;
@@ -800,6 +801,24 @@ public final class Bot {
         }
     }
 
+    /** Marks a house it built, kept until another one replaces it. */
+    void rememberHome(ServerPlayer p, BlockPos pos) {
+        String dim = p.serverLevel().dimension().location().toString();
+        synchronized (rec) {
+            if (rec.places == null) rec.places = new ArrayList<>();
+            rec.places.removeIf(pl -> pl.kind.equals("home") && pl.dim.equals(dim) && new BlockPos(pl.x, pl.y, pl.z).distSqr(pos) < 24 * 24);
+            BotManager.Place pl = new BotManager.Place();
+            pl.kind = "home";
+            pl.dim = dim;
+            pl.x = pos.getX();
+            pl.y = pos.getY();
+            pl.z = pos.getZ();
+            pl.note = "the house you built";
+            rec.places.add(0, pl);
+        }
+        manager.save();
+    }
+
     private boolean placesDirty;
     private int lootAfter;
 
@@ -808,7 +827,7 @@ public final class Bot {
         var lvl = p.serverLevel();
         String dim = lvl.dimension().location().toString();
         synchronized (rec) {
-            if (rec.places != null && rec.places.removeIf(pl -> pl.dim.equals(dim) && lvl.hasChunkAt(new BlockPos(pl.x, pl.y, pl.z))
+            if (rec.places != null && rec.places.removeIf(pl -> !pl.kind.equals("home") && pl.dim.equals(dim) && lvl.hasChunkAt(new BlockPos(pl.x, pl.y, pl.z))
                     && new BlockPos(pl.x, pl.y, pl.z).distSqr(p.blockPosition()) < 48 * 48
                     && !pl.kind.equals(placeKind(lvl.getBlockState(new BlockPos(pl.x, pl.y, pl.z)))))) placesDirty = true;
         }
