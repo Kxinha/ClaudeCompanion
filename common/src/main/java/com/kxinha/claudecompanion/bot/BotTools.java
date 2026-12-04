@@ -43,6 +43,9 @@ public final class BotTools {
                         "range", "number", "How close is close enough, default 1.5 (2.5 for players and entities).")));
         a.add(tool("follow", "Walk behind a player (default your owner) until you start another action or call stop. Replaces the current action.",
                 props("player", "string", "Player name, default your owner.")));
+        a.add(tool("guard", "Bodyguard mode: walk with your owner and fight every monster that comes near them, by yourself, until turned off. "
+                        + "Use it when asked to protect, guard or defend them. on false ends it.",
+                props("on", "boolean", "true (default) starts guarding, false stops.")));
         a.add(tool("stop", "Stop the current action. stay true also stops following, so you wait where you are.",
                 props("stay", "boolean", "Stay in place afterwards instead of following.")));
         a.add(tool("mine", "Find and mine blocks in loaded chunks, then pick up the drops. Selects the best tool by itself.",
@@ -74,13 +77,15 @@ public final class BotTools {
                 props("direction", "string", "north, south, east, west, northeast, northwest, southeast, southwest, or any. Default any.",
                         "distance", "integer", "How far to walk, default 128, max 1500.",
                         "looking_for", "string", "Optional block or entity to find, for example cow, village, oak_log, iron_ore, #minecraft:logs.")));
-        a.add(tool("build", "Place many blocks of one kind in a box between two corners, layer by layer from the bottom. "
+        a.add(tool("build", "Place many blocks of one kind in a box between two corners, or at a list of spots, layer by layer from the bottom. "
                         + "Good for walls, floors, roofs, pillars and shelters. Skips spots that already have a block.",
                 props("item", "string", "Block item to place, for example cobblestone or oak_planks.",
                         "x1", "integer", "First corner X", "y1", "integer", "First corner Y", "z1", "integer", "First corner Z",
                         "x2", "integer", "Second corner X", "y2", "integer", "Second corner Y", "z2", "integer", "Second corner Z",
-                        "mode", "string", "fill (every block, default), hollow (closed shell), walls (four sides only), floor (bottom layer) or roof (top layer). At most 512 blocks."),
-                "item", "x1", "y1", "z1", "x2", "y2", "z2"));
+                        "mode", "string", "fill (every block, default), hollow (closed shell), walls (four sides only), floor (bottom layer) or roof (top layer). At most 512 blocks.",
+                        "positions", "string", "Instead of corners, any list of x,y,z spots, for example \"10,64,5 11,64,5 12,65,5\". "
+                                + "Use it for shapes that are not boxes (stairs, arches, letters, a door frame) instead of many place_block calls."),
+                "item"));
         a.add(tool("fish", "Fish with a fishing rod: finds open water nearby, stands on the shore next to it, casts into the water and reels in "
                         + "when a fish bites, again and again. Never fish on dry ground with use_item.",
                 props("count", "integer", "How many fish to catch, default 10, max 64.",
@@ -126,7 +131,7 @@ public final class BotTools {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
                     "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
-                    "finish_goal", "set_notes", "fish", "fill_holes" -> true;
+                    "finish_goal", "set_notes", "fish", "fill_holes", "guard" -> true;
             default -> false;
         };
     }
@@ -152,6 +157,36 @@ public final class BotTools {
     public static JsonObject call(UUID botId, String name, JsonObject a) {
         Bot b = bot(botId);
         if (b == null) return text("You are not in the world right now.", true);
+        JsonObject r = call0(b, name, a);
+        if (READ_ONLY.contains(name)) return r;
+        try {
+            String t = r.getAsJsonArray("content").get(0).getAsJsonObject().get("text").getAsString();
+            boolean failed = r.has("isError") && r.get("isError").getAsBoolean() || t.startsWith("Failed: ");
+            String key = name + " " + (a == null ? "{}" : a.toString());
+            String why = t.length() > 80 ? t.substring(0, 80) : t;
+            synchronized (b.failMemo) {
+                if (!failed) {
+                    b.failMemo.remove(key);
+                    return r;
+                }
+                Integer times = b.failMemo.merge(key, 1, Integer::sum);
+                Integer same = b.failMemo.merge(name + " => " + why, 1, Integer::sum);
+                while (b.failMemo.size() > 64) b.failMemo.remove(b.failMemo.keySet().iterator().next());
+                String tip = times >= 2 ? "\nYou already made exactly this call " + times + " times and it failed every time. Do not call it again like this. "
+                        + "Change the plan: another spot, another tool, get what is missing first, or ask " + b.rec.ownerName + "."
+                        : same >= 3 ? "\nThis tool failed the same way " + same + " times now. Fix the cause before trying again."
+                        : "";
+                if (!tip.isEmpty()) r.getAsJsonArray("content").get(0).getAsJsonObject().addProperty("text", t + tip);
+            }
+        } catch (RuntimeException ignored) {
+            // Odd result shape, return as is.
+        }
+        return r;
+    }
+
+    private static final Set<String> READ_ONLY = Set.of("status", "wait", "chat", "set_goal", "finish_goal", "set_notes");
+
+    private static JsonObject call0(Bot b, String name, JsonObject a) {
         try {
             return switch (name) {
                 // Tool calls time out after about a minute on the Claude side, so waits stay under that.
@@ -232,6 +267,7 @@ public final class BotTools {
             case "stop" -> {
                 b.stopCurrent(p, "stopped");
                 if (bool(a, "stay", false)) {
+                    b.setGuard(false);
                     b.setFollow(false);
                     return "Stopped. Staying here.";
                 }
@@ -253,6 +289,19 @@ public final class BotTools {
                 Action f = new Actions.Follow(t.getUUID(), com.kxinha.claudecompanion.Config.botFollowDistance);
                 b.start(f);
                 return f;
+            }
+            case "guard" -> {
+                if (!bool(a, "on", true)) {
+                    b.setGuard(false);
+                    return "Bodyguard mode off.";
+                }
+                ServerPlayer o = b.owner();
+                if (o == null) return new Err(rec.ownerName + " is not online.");
+                b.setGuard(true);
+                Action f = new Actions.Follow(o.getUUID(), com.kxinha.claudecompanion.Config.botFollowDistance);
+                b.start(f);
+                return "Bodyguard mode on. You walk with " + rec.ownerName + " and fight monsters near them by yourself, even between turns. "
+                        + "Keep a sword, armor, a shield and food ready. stop with stay true, or guard on false, ends it.";
             }
             case "set_goal" -> {
                 String g = str(a, "goal", "").trim();
@@ -368,7 +417,22 @@ public final class BotTools {
                 if (q.isBlank() || Inv.find(p, f) < 0) return new Err("You have no " + q + ".");
                 String mode = str(a, "mode", "fill").toLowerCase(Locale.ROOT);
                 if (!Set.of("fill", "hollow", "walls", "floor", "roof").contains(mode)) return new Err("mode must be fill, hollow, walls, floor or roof.");
-                for (String k : new String[]{"x1", "y1", "z1", "x2", "y2", "z2"}) if (!a.has(k)) return new Err("Give both corners, x1 y1 z1 and x2 y2 z2.");
+                String list = str(a, "positions", "").trim();
+                if (!list.isEmpty()) {
+                    java.util.regex.Matcher mt = java.util.regex.Pattern.compile("-?\\d+").matcher(list);
+                    java.util.List<Integer> n = new java.util.ArrayList<>();
+                    while (mt.find()) n.add(Integer.parseInt(mt.group()));
+                    if (n.isEmpty() || n.size() % 3 != 0) return new Err("positions must be x,y,z triples, for example \"10,64,5 11,64,5\". Got " + n.size() + " numbers.");
+                    java.util.LinkedHashSet<BlockPos> set = new java.util.LinkedHashSet<>();
+                    for (int i = 0; i < n.size(); i += 3) set.add(new BlockPos(n.get(i), n.get(i + 1), n.get(i + 2)));
+                    if (set.size() > Actions.Build.MAX) return new Err("That is more than " + Actions.Build.MAX + " blocks, split it into smaller parts.");
+                    for (BlockPos c : set) if (Math.sqrt(c.distSqr(p.blockPosition())) > 96) return new Err(Actions.fmt(c) + " is more than 96 blocks away, go_to there first.");
+                    java.util.List<BlockPos> spots = new java.util.ArrayList<>(set);
+                    // Bottom up so every block has something under it, in the given order within a layer.
+                    spots.sort(java.util.Comparator.comparingInt(BlockPos::getY));
+                    return new Actions.Build(f, q, spots);
+                }
+                for (String k : new String[]{"x1", "y1", "z1", "x2", "y2", "z2"}) if (!a.has(k)) return new Err("Give both corners, x1 y1 z1 and x2 y2 z2, or a positions list.");
                 BlockPos c1 = new BlockPos(integer(a, "x1", 0), integer(a, "y1", 0), integer(a, "z1", 0));
                 BlockPos c2 = new BlockPos(integer(a, "x2", 0), integer(a, "y2", 0), integer(a, "z2", 0));
                 if (Math.sqrt(c1.distSqr(p.blockPosition())) > 64 && Math.sqrt(c2.distSqr(p.blockPosition())) > 64) return new Err("That is more than 64 blocks away, go_to there first.");
@@ -437,7 +501,7 @@ public final class BotTools {
                     if (!tunnels && lvl.getBrightness(net.minecraft.world.level.LightLayer.SKY, c) == 0) continue;
                     spots.add(c);
                 }
-                if (spots.isEmpty()) return text("No holes of yours to fill within " + r + " blocks" + (tunnels ? "" : " (open to the sky; tunnels true also fills tunnels)") + ".", false);
+                if (spots.isEmpty()) return ("No holes of yours to fill within " + r + " blocks" + (tunnels ? "" : " (open to the sky; tunnels true also fills tunnels)") + ".");
                 spots.sort(java.util.Comparator.<BlockPos>comparingInt(c -> c.getY()).thenComparingDouble(c -> c.distSqr(p.blockPosition())));
                 if (spots.size() > Actions.Build.MAX) spots = new java.util.ArrayList<>(spots.subList(0, Actions.Build.MAX));
                 int have = Inv.count(p, f);

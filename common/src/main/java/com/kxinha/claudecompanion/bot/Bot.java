@@ -59,6 +59,8 @@ public final class Bot {
     private int lastTorchTick;
     /** Blocks it dug out of the ground (not trees), oldest first, so fill_holes can put them back. */
     final java.util.LinkedHashSet<Long> dug = new java.util.LinkedHashSet<>();
+    /** Failed tool calls and failure reasons, counted, so it notices when it repeats a mistake. Any thread, synchronized. */
+    final java.util.LinkedHashMap<String, Integer> failMemo = new java.util.LinkedHashMap<>();
     private int fleeTicks;
     private Vec3 fleeFrom;
     private int fleeRounds;
@@ -151,6 +153,13 @@ public final class Bot {
             action = null;
         }
         if (p != null) nav.stop(p);
+    }
+
+    void setGuard(boolean on) {
+        rec.guard = on;
+        if (on) rec.follow = true;
+        idleFollow = null;
+        manager.save();
     }
 
     void setFollow(boolean on) {
@@ -315,6 +324,7 @@ public final class Bot {
 
         if (breathe(p, a)) return;
         if (tickCount % 20 == 0 && Config.botAutoTorch) autoTorch(p);
+        if (tickCount % 100 == 50) scanPlaces(p);
 
         if (reflexEat == null && canPause && !inMelee(p) && wantsFood(p)) {
             if (Actions.Eat.bestFood(p, null, p.getFoodData().getFoodLevel() <= 6) >= 0) {
@@ -358,7 +368,7 @@ public final class Bot {
      */
     boolean followsWhenIdle() {
         if (!rec.follow) return false;
-        if (rec.goalActive && !rec.goal.isBlank()) return false;
+        if (rec.goalActive && !rec.goal.isBlank() && !rec.guard) return false;
         long last = lastOwnActionMs;
         long turn = session.turnStartedAt();
         if (turn != 0 && last >= turn) return false;
@@ -655,6 +665,7 @@ public final class Bot {
         LivingEntity ownerHit = o != null && o.level() == p.level() && o.tickCount - o.getLastHurtMobTimestamp() < 100 ? o.getLastHurtMob() : null;
         List<LivingEntity> out = new ArrayList<>();
         boolean bow = Fight.bowSlot(p) >= 0;
+        boolean guarding = rec.guard && o != null && o.level() == p.level() && !o.isSpectator();
         for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(24),
                 m -> m.isAlive() && (bow || !(m instanceof Creeper)) && !ignoreUntil.containsKey(m.getUUID()))) {
             if (!Actions.attackable(this, m, p) || m instanceof IronGolem) continue;
@@ -662,7 +673,9 @@ public final class Bot {
             LivingEntity tg = m.getTarget();
             boolean threat = d <= 16 && (tg == p || tg != null && tg == o && m instanceof Enemy)
                     || m == hurtBy
-                    || m == ownerHit && m instanceof Enemy && d <= 16;
+                    || m == ownerHit && m instanceof Enemy && d <= 16
+                    || guarding && m instanceof Enemy && !(m instanceof net.minecraft.world.entity.monster.EnderMan && tg == null)
+                        && m.distanceTo(o) <= 12 && d <= 20 && m.hasLineOfSight(o);
             if (threat) out.add(m);
         }
         return out;
@@ -713,6 +726,116 @@ public final class Bot {
     }
 
     /** One line describing the bot, for the prompt. Server thread. */
+    // Place memory
+
+    private static final int MAX_PLACES = 48;
+
+    /** The kind of useful block at a spot, or null. Works for modded blocks with the same names too. */
+    static String placeKind(net.minecraft.world.level.block.state.BlockState st) {
+        if (st.isAir()) return null;
+        String path = Inv.id(st.getBlock());
+        path = path.substring(path.indexOf(':') + 1);
+        if (path.endsWith("_bed")) return "bed";
+        if (path.equals("trapped_chest") || path.endsWith("_chest") && !path.equals("ender_chest") || path.equals("chest")) return "chest";
+        for (String k : new String[]{"crafting_table", "blast_furnace", "smoker", "furnace", "barrel", "anvil", "enchanting_table",
+                "brewing_stand", "smithing_table", "ender_chest"}) {
+            if (path.equals(k) || path.endsWith("_" + k) && !k.equals("furnace")) return k;
+        }
+        if (path.endsWith("anvil")) return "anvil";
+        return null;
+    }
+
+    /** Remembers or refreshes a place. Server thread. */
+    void rememberPlace(ServerPlayer p, BlockPos pos, String note) {
+        String kind = placeKind(p.serverLevel().getBlockState(pos));
+        if (kind == null) return;
+        String dim = p.serverLevel().dimension().location().toString();
+        synchronized (rec) {
+            if (rec.places == null) rec.places = new ArrayList<>();
+            for (BotManager.Place pl : rec.places) {
+                // Double chests and beds are two blocks: one entry.
+                if (pl.kind.equals(kind) && pl.dim.equals(dim) && Math.abs(pl.x - pos.getX()) + Math.abs(pl.y - pos.getY()) + Math.abs(pl.z - pos.getZ()) <= 1) {
+                    if (note != null && !note.equals(pl.note)) {
+                        pl.note = note;
+                        placesDirty = true;
+                    }
+                    return;
+                }
+            }
+            BotManager.Place pl = new BotManager.Place();
+            pl.kind = kind;
+            pl.dim = dim;
+            pl.x = pos.getX();
+            pl.y = pos.getY();
+            pl.z = pos.getZ();
+            pl.note = note == null ? "" : note;
+            rec.places.add(pl);
+            // Forget the farthest when full.
+            while (rec.places.size() > MAX_PLACES) {
+                BotManager.Place far = null;
+                double fd = -1;
+                for (BotManager.Place x : rec.places) {
+                    double d = x.dim.equals(dim) ? new BlockPos(x.x, x.y, x.z).distSqr(p.blockPosition()) : Double.MAX_VALUE;
+                    if (d > fd) {
+                        fd = d;
+                        far = x;
+                    }
+                }
+                rec.places.remove(far);
+            }
+            placesDirty = true;
+        }
+    }
+
+    private boolean placesDirty;
+
+    /** Looks around for useful blocks and forgets ones that are gone. */
+    private void scanPlaces(ServerPlayer p) {
+        var lvl = p.serverLevel();
+        String dim = lvl.dimension().location().toString();
+        synchronized (rec) {
+            if (rec.places != null && rec.places.removeIf(pl -> pl.dim.equals(dim) && lvl.hasChunkAt(new BlockPos(pl.x, pl.y, pl.z))
+                    && new BlockPos(pl.x, pl.y, pl.z).distSqr(p.blockPosition()) < 48 * 48
+                    && !pl.kind.equals(placeKind(lvl.getBlockState(new BlockPos(pl.x, pl.y, pl.z)))))) placesDirty = true;
+        }
+        BlockPos c = p.blockPosition();
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int dx = -6; dx <= 6; dx++) {
+            for (int dy = -3; dy <= 3; dy++) {
+                for (int dz = -6; dz <= 6; dz++) {
+                    m.set(c.getX() + dx, c.getY() + dy, c.getZ() + dz);
+                    if (placeKind(lvl.getBlockState(m)) != null) rememberPlace(p, m.immutable(), null);
+                }
+            }
+        }
+        if (placesDirty) {
+            placesDirty = false;
+            manager.save();
+        }
+    }
+
+    /** The nearest remembered places for the status line. */
+    private String places(ServerPlayer p) {
+        String dim = p.serverLevel().dimension().location().toString();
+        List<BotManager.Place> l;
+        synchronized (rec) {
+            if (rec.places == null || rec.places.isEmpty()) return "";
+            l = new ArrayList<>(rec.places);
+        }
+        l.removeIf(pl -> !pl.dim.equals(dim));
+        if (l.isEmpty()) return "";
+        BlockPos me = p.blockPosition();
+        l.sort(java.util.Comparator.comparingDouble(pl -> new BlockPos(pl.x, pl.y, pl.z).distSqr(me)));
+        StringBuilder sb = new StringBuilder("\n[Places you know here, nearest first: ");
+        for (int i = 0; i < Math.min(8, l.size()); i++) {
+            BotManager.Place pl = l.get(i);
+            sb.append(i == 0 ? "" : "; ").append(pl.kind).append(" at ").append(pl.x).append(' ').append(pl.y).append(' ').append(pl.z)
+                    .append(String.format(Locale.ROOT, " (%.0f blocks)", Math.sqrt(new BlockPos(pl.x, pl.y, pl.z).distSqr(me))));
+            if (!pl.note.isBlank()) sb.append(", ").append(pl.note);
+        }
+        return sb.append(". Use them instead of making new ones.]").toString();
+    }
+
     String statusLine() {
         ServerPlayer p = player();
         if (p == null) return "[" + rec.name + " is not in the world right now]";
@@ -732,11 +855,12 @@ public final class Bot {
                 weapon == null ? "NO WEAPON (fists are very slow, craft a sword soon)" : "best weapon " + weapon,
                 ranged(p),
                 Inv.freeSlots(p), a != null && !a.done() ? "doing " + a.describe()
+                        : rec.guard && followsWhenIdle() ? "guarding " + rec.ownerName + " (bodyguard mode, you fight monsters near them by yourself)"
                         : followsWhenIdle() ? "following " + rec.ownerName + " because you have nothing else to do"
                         : rec.follow && rec.goalActive && !rec.goal.isBlank() ? "idle, staying here while you work on your goal (call follow to go with " + rec.ownerName + ")"
                         : rec.follow ? "idle, staying here for now, you walk back to " + rec.ownerName + " a few seconds after your turn ends"
                         : "idle, staying put",
-                hostiles(p), ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000) + hints(p);
+                hostiles(p), ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000) + places(p) + hints(p);
     }
 
     /** Problems worth acting on before they kill it, so the model plans around them instead of finding out the hard way. */

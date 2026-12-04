@@ -1388,6 +1388,26 @@ final class Actions {
                     ok(m.isEmpty() ? "it is empty (" + c.getContainerSize() + " slots)" : "contains " + sb);
                 }
             }
+            b.rememberPlace(p, pos, summary(c));
+        }
+
+        /** Short contents summary for the place memory, biggest stacks first. */
+        static String summary(Container c) {
+            java.util.Map<String, Integer> m = new java.util.HashMap<>();
+            int used = 0;
+            for (int i = 0; i < c.getContainerSize(); i++) {
+                ItemStack s = c.getItem(i);
+                if (s.isEmpty()) continue;
+                used++;
+                m.merge(Inv.id(s.getItem()).replace("minecraft:", ""), s.getCount(), Integer::sum);
+            }
+            if (m.isEmpty()) return "empty";
+            List<java.util.Map.Entry<String, Integer>> l = new ArrayList<>(m.entrySet());
+            l.sort(java.util.Map.Entry.<String, Integer>comparingByValue().reversed());
+            StringBuilder sb = new StringBuilder("has ");
+            for (int i = 0; i < Math.min(6, l.size()); i++) sb.append(i == 0 ? "" : ", ").append(l.get(i).getValue()).append(' ').append(l.get(i).getKey());
+            if (l.size() > 6) sb.append(" and ").append(l.size() - 6).append(" more kinds");
+            return sb.append(used >= c.getContainerSize() ? " (full)" : "").toString();
         }
 
         /** Puts as much as fits, returns what is left. */
