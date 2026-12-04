@@ -325,6 +325,18 @@ public final class Bot {
         if (breathe(p, a)) return;
         if (tickCount % 20 == 0 && Config.botAutoTorch) autoTorch(p);
         if (tickCount % 100 == 50) scanPlaces(p);
+        if (lootAfter != 0 && tickCount >= lootAfter && fightTarget == null && reflexEat == null) {
+            // Picks up what the mob it just killed dropped, quietly, like a player would. Any real action replaces it.
+            lootAfter = 0;
+            boolean guardFollow = rec.guard && action instanceof Actions.Follow && !action.done();
+            if (idle() || guardFollow) {
+                // While guarding, idle following takes over again once the loot is picked up.
+                if (guardFollow) stopCurrent(p, "picking up loot");
+                Action loot = new Actions.Collect(s -> true, 8);
+                loot.reported.set(true);
+                action = loot;
+            }
+        }
 
         if (reflexEat == null && canPause && !inMelee(p) && wantsFood(p)) {
             if (Actions.Eat.bestFood(p, null, p.getFoodData().getFoodLevel() <= 6) >= 0) {
@@ -372,7 +384,7 @@ public final class Bot {
         long last = lastOwnActionMs;
         long turn = session.turnStartedAt();
         if (turn != 0 && last >= turn) return false;
-        return System.currentTimeMillis() - last >= BACK_TO_OWNER_DELAY_MS;
+        return System.currentTimeMillis() - last >= (rec.guard ? 2_000 : BACK_TO_OWNER_DELAY_MS);
     }
 
     /** Swims up when idle under water, and during actions once half the air is gone. */
@@ -598,6 +610,7 @@ public final class Bot {
             if (!t.isAlive()) {
                 session.event("Killed a " + t.getName().getString() + " that attacked us.", false);
                 fleeRounds = 0;
+                if (idle() || rec.guard && action instanceof Actions.Follow) lootAfter = tickCount + 15;
             } else {
                 ignoreUntil.put(t.getUUID(), tickCount + 200);
             }
@@ -788,6 +801,7 @@ public final class Bot {
     }
 
     private boolean placesDirty;
+    private int lootAfter;
 
     /** Looks around for useful blocks and forgets ones that are gone. */
     private void scanPlaces(ServerPlayer p) {
@@ -800,6 +814,7 @@ public final class Bot {
         }
         BlockPos c = p.blockPosition();
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        scanOres(p);
         for (int dx = -6; dx <= 6; dx++) {
             for (int dy = -3; dy <= 3; dy++) {
                 for (int dz = -6; dz <= 6; dz++) {
@@ -812,6 +827,122 @@ public final class Bot {
             placesDirty = false;
             manager.save();
         }
+    }
+
+    /** Ores it can see right now: kind to {count, x, y, z of the nearest}. Rebuilt every scan, not saved. */
+    private java.util.Map<String, int[]> oresSeen = java.util.Map.of();
+
+    /** Ore blocks within 12 blocks that touch air or water, the ones a player walking by would notice. */
+    private void scanOres(ServerPlayer p) {
+        var lvl = p.serverLevel();
+        BlockPos c = p.blockPosition();
+        java.util.Map<String, int[]> out = new java.util.TreeMap<>();
+        java.util.Map<String, Double> best = new java.util.HashMap<>();
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int dx = -12; dx <= 12; dx++) {
+            for (int dy = -8; dy <= 8; dy++) {
+                for (int dz = -12; dz <= 12; dz++) {
+                    m.set(c.getX() + dx, c.getY() + dy, c.getZ() + dz);
+                    var st = lvl.getBlockState(m);
+                    if (st.isAir()) continue;
+                    String id = Inv.id(st.getBlock());
+                    String path = id.substring(id.indexOf(':') + 1);
+                    if (!path.endsWith("_ore") && !path.equals("ancient_debris")) continue;
+                    if (!exposed(lvl, m)) continue;
+                    String k = path.replace("deepslate_", "").replace("nether_", "nether ");
+                    double d = m.distSqr(c);
+                    int[] e = out.computeIfAbsent(k, x -> new int[4]);
+                    e[0]++;
+                    if (!best.containsKey(k) || d < best.get(k)) {
+                        best.put(k, d);
+                        e[1] = m.getX();
+                        e[2] = m.getY();
+                        e[3] = m.getZ();
+                    }
+                }
+            }
+        }
+        oresSeen = out;
+    }
+
+    private static boolean exposed(net.minecraft.world.level.Level lvl, BlockPos pos) {
+        for (net.minecraft.core.Direction d : net.minecraft.core.Direction.values()) {
+            var n = lvl.getBlockState(pos.relative(d));
+            if (n.isAir() || !n.getFluidState().isEmpty()) return true;
+        }
+        return false;
+    }
+
+    private String ores(ServerPlayer p) {
+        java.util.Map<String, int[]> o = oresSeen;
+        if (o.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder("\n[Ores in sight: ");
+        int i = 0;
+        for (var e : o.entrySet()) {
+            int[] v = e.getValue();
+            sb.append(i++ == 0 ? "" : "; ").append(v[0]).append(' ').append(e.getKey()).append(" nearest at ").append(v[1]).append(' ').append(v[2]).append(' ').append(v[3])
+                    .append(String.format(Locale.ROOT, " (%.0f blocks)", Math.sqrt(new BlockPos(v[1], v[2], v[3]).distSqr(p.blockPosition()))));
+        }
+        return sb.append(". mine picks the nearest ones first.]").toString();
+    }
+
+    /** Nearest remembered place of one of these kinds in this dimension, or null. */
+    BotManager.Place nearestPlace(ServerPlayer p, String... kinds) {
+        String dim = p.serverLevel().dimension().location().toString();
+        BotManager.Place best = null;
+        double bd = Double.MAX_VALUE;
+        synchronized (rec) {
+            if (rec.places == null) return null;
+            for (BotManager.Place pl : rec.places) {
+                if (!pl.dim.equals(dim) || !java.util.Arrays.asList(kinds).contains(pl.kind)) continue;
+                double d = new BlockPos(pl.x, pl.y, pl.z).distSqr(p.blockPosition());
+                if (d < bd) {
+                    bd = d;
+                    best = pl;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Remembered containers whose last known contents mention an item, for "where do I get X". */
+    List<String> chestsWith(ServerPlayer p, String item) {
+        String dim = p.serverLevel().dimension().location().toString();
+        String needle = " " + item.replace("minecraft:", "");
+        List<String> out = new ArrayList<>();
+        synchronized (rec) {
+            if (rec.places == null) return out;
+            for (BotManager.Place pl : rec.places) {
+                if (pl.dim.equals(dim) && (" " + pl.note.replace(",", " ") + " ").contains(needle + " ")) {
+                    out.add(pl.kind + " at " + pl.x + " " + pl.y + " " + pl.z + " (" + pl.note + ")");
+                }
+            }
+        }
+        return out;
+    }
+
+    private static String at(BotManager.Place pl, ServerPlayer p) {
+        return String.format(Locale.ROOT, "%s at %d %d %d (%.0f blocks)", pl.kind, pl.x, pl.y, pl.z,
+                Math.sqrt(new BlockPos(pl.x, pl.y, pl.z).distSqr(p.blockPosition())));
+    }
+
+    private static final Set<String> RAW_FOOD = Set.of("beef", "porkchop", "chicken", "mutton", "rabbit", "cod", "salmon", "potato");
+
+    /** Food animals around, for the no food hint. */
+    private String foodAnimals(ServerPlayer p) {
+        java.util.Map<String, Integer> n = new java.util.TreeMap<>();
+        java.util.Map<String, Double> near = new java.util.HashMap<>();
+        for (net.minecraft.world.entity.animal.Animal a : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.animal.Animal.class,
+                p.getBoundingBox().inflate(32), a -> a.isAlive() && !a.isBaby())) {
+            String k = net.minecraft.world.entity.EntityType.getKey(a.getType()).getPath();
+            if (!Set.of("cow", "pig", "sheep", "chicken", "rabbit", "mooshroom", "goat").contains(k)) continue;
+            n.merge(k, 1, Integer::sum);
+            near.merge(k, (double) a.distanceTo(p), Math::min);
+        }
+        if (n.isEmpty()) return "";
+        List<String> l = new ArrayList<>();
+        n.forEach((k, v) -> l.add(String.format(Locale.ROOT, "%d %s (%.0f blocks)", v, k, near.get(k))));
+        return ", nearby there are " + String.join(", ", l);
     }
 
     /** The nearest remembered places for the status line. */
@@ -860,14 +991,14 @@ public final class Bot {
                         : rec.follow && rec.goalActive && !rec.goal.isBlank() ? "idle, staying here while you work on your goal (call follow to go with " + rec.ownerName + ")"
                         : rec.follow ? "idle, staying here for now, you walk back to " + rec.ownerName + " a few seconds after your turn ends"
                         : "idle, staying put",
-                hostiles(p), ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000) + places(p) + hints(p);
+                hostiles(p), ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000) + places(p) + ores(p) + hints(p);
     }
 
     /** Problems worth acting on before they kill it, so the model plans around them instead of finding out the hard way. */
     private String hints(ServerPlayer p) {
         List<String> h = new ArrayList<>();
         var inv = p.getInventory();
-        int food = 0, torches = 0;
+        int food = 0, torches = 0, raw = 0, cobble = 0;
         boolean pick = false;
         String worn = null;
         for (int i = 0; i < inv.getContainerSize(); i++) {
@@ -875,23 +1006,37 @@ public final class Bot {
             if (s.isEmpty()) continue;
             if (BotCompat.nutrition(s) > 0 && !BotCompat.harmfulFood(s)) food += s.getCount();
             if (s.is(net.minecraft.world.item.Items.TORCH)) torches += s.getCount();
+            String path = Inv.id(s.getItem());
+            if (path.startsWith("minecraft:") && RAW_FOOD.contains(path.substring(10))) raw += s.getCount();
+            if (s.is(net.minecraft.tags.ItemTags.STONE_CRAFTING_MATERIALS)) cobble += s.getCount();
             if (s.getItem() instanceof net.minecraft.world.item.PickaxeItem) pick = true;
             if (s.isDamageableItem() && s.getMaxDamage() > 0 && s.getMaxDamage() - s.getDamageValue() < Math.max(8, s.getMaxDamage() / 10)
                     && (s.getItem() instanceof net.minecraft.world.item.TieredItem)) {
                 worn = Inv.id(s.getItem()).replace("minecraft:", "");
             }
         }
-        if (food == 0) h.add("no food at all: hunt (attack cow, pig, sheep or chicken), fish, or farm before you get hungry");
+        if (food == 0) h.add("no food at all: hunt (attack cow, pig, sheep or chicken), fish, or farm before you get hungry" + foodAnimals(p));
         else if (p.getFoodData().getFoodLevel() <= 6) h.add("food " + p.getFoodData().getFoodLevel() + ", you cannot sprint and do not heal, eat now");
+        if (raw > 0 && raw * 2 >= food) {
+            // Mostly raw meat: cooked food fills twice as much and raw chicken can poison.
+            BotManager.Place f = nearestPlace(p, "smoker", "furnace");
+            h.add("most of your food is raw (" + raw + "), cook it with smelt: it fills about twice as much"
+                    + (f != null ? ", " + at(f, p) : cobble >= 8 ? ", you can craft a furnace from 8 cobblestone" : ""));
+        }
         if (p.getHealth() <= 8) h.add("health low, avoid fights until you healed (eat until food is full, then wait)");
         if (p.getArmorValue() == 0) h.add("no armor");
-        if (!pick) h.add("no pickaxe");
+        if (!pick) h.add(cobble >= 3 ? "no pickaxe (you have cobblestone for a stone one)" : "no pickaxe");
         if (worn != null) h.add("your " + worn + " is about to break, make a new one");
-        if (Inv.freeSlots(p) <= 3) h.add("inventory almost full, store things in a chest or drop junk");
+        if (Inv.freeSlots(p) <= 3) {
+            BotManager.Place c = nearestPlace(p, "chest", "barrel");
+            h.add("inventory almost full, store things in a chest or drop junk" + (c != null ? ", " + at(c, p) : ""));
+        }
         var lvl = p.serverLevel();
         long t = lvl.getDayTime() % 24000;
         if (lvl.dimensionType().hasSkyLight() && t >= 10500 && t < 12500) {
-            h.add("night starts in about " + (12500 - t) / 20 + " s, get near " + rec.ownerName + ", a shelter or a bed");
+            BotManager.Place bed = nearestPlace(p, "bed");
+            h.add("night starts in about " + (12500 - t) / 20 + " s, get near " + rec.ownerName + ", a shelter or a bed"
+                    + (bed != null ? ", " + at(bed, p) : ""));
         }
         BlockPos feet = p.blockPosition();
         if (lvl.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, feet) <= 3 && lvl.getBrightness(net.minecraft.world.level.LightLayer.SKY, feet) <= 7 && torches == 0) {

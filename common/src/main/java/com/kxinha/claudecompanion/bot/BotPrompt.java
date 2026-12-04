@@ -32,6 +32,8 @@ final class BotPrompt {
                 for shapes that are not boxes give build a positions list instead of calling place_block again and again. \
                 The status line lists places you have seen (crafting tables, furnaces, chests with what is inside, beds); \
                 go back to them instead of crafting new ones, and check a chest there before gathering something again. \
+                It also lists ores in sight with the nearest spot, and the Watch out part points to the right furnace, chest or bed; follow those leads. \
+                When craft fails for missing materials it says where they come from; get them in that order instead of asking. \
                 mine cuts a tree down whole once it starts on one (it pillars up with dirt or cobblestone for the top logs, so carry some), \
                 never leave half trees floating. \
                 Doors and fence gates on the way open by themselves and close behind you. \
