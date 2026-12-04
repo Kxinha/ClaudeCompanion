@@ -39,6 +39,7 @@ public final class Config {
     public static volatile boolean botUseBow = true;
     public static volatile boolean botUseShield = true;
     public static volatile int botDeathMemory = 5;
+    public static volatile boolean botAutoTorch = true;
     /** Skin of new companions: claude, none, or a Minecraft player name. */
     public static volatile String botSkin = "claude";
     /** never, dimension or far. */
@@ -91,6 +92,7 @@ public final class Config {
             botSprint = parseBool(p.getProperty("botSprint"), botSprint);
             botUseBow = parseBool(p.getProperty("botUseBow"), botUseBow);
             botUseShield = parseBool(p.getProperty("botUseShield"), botUseShield);
+            botAutoTorch = parseBool(p.getProperty("botAutoTorch"), botAutoTorch);
             botDeathMemory = clamp(parseInt(p.getProperty("botDeathMemory"), botDeathMemory), 0, 20);
             String skin = p.getProperty("botSkin", botSkin).trim();
             if (skin.equalsIgnoreCase("claude") || skin.equalsIgnoreCase("none") || skin.matches("[A-Za-z0-9_]{3,16}")) botSkin = skin;
@@ -167,6 +169,8 @@ public final class Config {
                 "Put a carried shield in the off hand and raise it between swings, against arrows and when cornered by a creeper.");
         entry(b, "botDeathMemory", String.valueOf(botDeathMemory),
                 "How many recent deaths (cause, place, what it was doing) are shown to the bot every turn so it avoids repeating them (0 to 20, 0 turns it off).");
+        entry(b, "botAutoTorch", String.valueOf(botAutoTorch),
+                "Place torches it carries on the floor when it walks through dark places (caves, unlit rooms), never while fighting.");
         entry(b, "botSkin", botSkin,
                 "Skin of new companions. claude (default) is the Claude skin, none the default Steve or Alex look, or a Minecraft player name to copy that skin.",
                 "Change the skin of the current companion in game with /claude bot skin <claude|none|player name>.");

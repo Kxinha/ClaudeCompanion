@@ -198,4 +198,44 @@ final class World {
         }
         return false;
     }
+
+    /**
+     * Nearest spot (feet position) where the head is in open air, reached by swimming through water and empty cells
+     * from where the bot is. Null when there is none within the limits.
+     */
+    static BlockPos nearestAir(net.minecraft.server.level.ServerPlayer p, int radius, int maxNodes) {
+        int[] r = nearestAirDist(p, radius, maxNodes);
+        return r == null ? null : new BlockPos(r[0], r[1], r[2]);
+    }
+
+    /** Same as nearestAir, as x, y, z and the number of cells to swim there. */
+    static int[] nearestAirDist(net.minecraft.server.level.ServerPlayer p, int radius, int maxNodes) {
+        World w = new World(p.serverLevel());
+        BlockPos start = BlockPos.containing(p.getX(), p.getY() + 0.1, p.getZ());
+        java.util.ArrayDeque<BlockPos> q = new java.util.ArrayDeque<>();
+        java.util.HashMap<Long, Integer> seen = new java.util.HashMap<>();
+        q.add(start);
+        seen.put(start.asLong(), 0);
+        Direction[] order = {Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.DOWN};
+        while (!q.isEmpty() && seen.size() < maxNodes) {
+            BlockPos c = q.poll();
+            int x = c.getX(), y = c.getY(), z = c.getZ();
+            BlockState head = w.state(x, y + 1, z);
+            if (head != null && head.getFluidState().isEmpty() && w.passable(x, y + 1, z) && w.feetOk(x, y, z)
+                    && (w.water(x, y, z) || w.floor(x, y - 1, z))) {
+                return new int[]{x, y, z, seen.get(c.asLong())};
+            }
+            int dist = seen.get(c.asLong()) + 1;
+            for (Direction d : order) {
+                BlockPos n = c.relative(d);
+                if (Math.abs(n.getX() - start.getX()) > radius || Math.abs(n.getY() - start.getY()) > radius || Math.abs(n.getZ() - start.getZ()) > radius) continue;
+                if (seen.containsKey(n.asLong())) continue;
+                seen.put(n.asLong(), dist);
+                BlockState s = w.state(n);
+                if (s == null || isLava(s)) continue;
+                if (isWater(s) || w.passable(n.getX(), n.getY(), n.getZ())) q.add(n);
+            }
+        }
+        return null;
+    }
 }

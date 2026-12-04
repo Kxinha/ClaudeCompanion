@@ -26,6 +26,13 @@ final class Inv {
 
     private Inv() {}
 
+    private static final java.util.Set<String> JUNK_IDS = java.util.Set.of("minecraft:dirt", "minecraft:cobblestone", "minecraft:cobbled_deepslate",
+            "minecraft:netherrack", "minecraft:andesite", "minecraft:diorite", "minecraft:granite", "minecraft:tuff", "minecraft:blackstone",
+            "minecraft:coarse_dirt", "minecraft:stone", "minecraft:deepslate", "minecraft:basalt");
+
+    /** Cheap full blocks good for pillars and filling holes. */
+    static final Predicate<ItemStack> JUNK = s -> !s.isEmpty() && JUNK_IDS.contains(id(s.getItem()));
+
     static String id(Item i) {
         return BuiltInRegistries.ITEM.getKey(i).toString();
     }
