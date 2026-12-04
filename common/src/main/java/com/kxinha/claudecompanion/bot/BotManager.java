@@ -51,6 +51,19 @@ public final class BotManager {
         String skinSignature = "";
         /** Most recent last. */
         List<String> deaths = new ArrayList<>();
+        /** Bodyguard mode: stays with the owner and fights monsters that come near them. */
+        boolean guard;
+        /** Useful blocks it has seen (crafting tables, furnaces, chests, beds...), kept up to date as it walks by. */
+        List<Place> places = new ArrayList<>();
+    }
+
+    /** A remembered useful block. */
+    static final class Place {
+        String kind = "";
+        String dim = "";
+        int x, y, z;
+        /** What was inside last time, for containers. */
+        String note = "";
     }
 
     static int maxDeaths() {
@@ -280,7 +293,7 @@ public final class BotManager {
     // Commands
 
     public static final List<String> COMMANDS = List.of("spawn", "despawn", "goal", "bot");
-    public static final List<String> BOT_SUBS = List.of("help", "status", "stop", "new", "follow", "stay", "model", "effort", "skin");
+    public static final List<String> BOT_SUBS = List.of("help", "status", "stop", "new", "follow", "stay", "guard", "model", "effort", "skin");
 
     public static boolean isCommand(String first) {
         return COMMANDS.contains(first);
@@ -509,8 +522,21 @@ public final class BotManager {
                 b.session.event(r.ownerName + " told you to follow them. You are walking behind them now.", false);
                 info(player, r.name + " follows you, walking.");
             }
+            case "guard" -> {
+                boolean on = arg == null || !java.util.Set.of("off", "stop", "no", "false").contains(arg);
+                b.setGuard(on);
+                if (on) {
+                    b.start(new Actions.Follow(r.owner, Config.botFollowDistance));
+                    b.session.event(r.ownerName + " made you their bodyguard. Stay close to them and you fight any monster that comes near them by yourself.", false);
+                    info(player, r.name + " guards you now. /claude bot guard off to stop.");
+                } else {
+                    b.session.event(r.ownerName + " ended bodyguard mode.", false);
+                    info(player, r.name + " stops guarding.");
+                }
+            }
             case "stay" -> {
                 b.stopCurrent(p, "told to stay");
+                b.setGuard(false);
                 b.setFollow(false);
                 b.session.event(r.ownerName + " told you to stay where you are.", false);
                 info(player, r.name + " stays here.");
@@ -579,7 +605,7 @@ public final class BotManager {
         info(player, "/claude goal <text> gives a goal (for example get every advancement), /claude goal pause|resume|clear.");
         info(player, "/claude bot model <sonnet|haiku|...> and /claude bot effort <low|medium|...> pick their brain.");
         info(player, "/claude bot skin <claude|none|player name> changes their skin.");
-        info(player, "/claude bot status|stop|follow|stay|new.");
+        info(player, "/claude bot status|stop|follow|stay|new, and /claude bot guard [off] to make them your bodyguard.");
     }
 
     private static void info(ServerPlayer p, String text) {

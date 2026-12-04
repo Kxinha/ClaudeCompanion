@@ -90,6 +90,7 @@ Claude replies in the language you write in.
 | `/claude bot status` | Where it is, what it is doing, its goal and whether it is thinking |
 | `/claude bot stop` | Stops what it is doing and pauses the goal |
 | `/claude bot follow`, `stay` | Walk behind you now, or wait where it is |
+| `/claude bot guard`, `guard off` | Bodyguard mode: it stays with you and attacks any monster that comes near you, on its own |
 | `/claude bot new` | Fresh conversation for the bot (its notes and memory stay) |
 | `/claude bot skin <claude, none, player name>` | Changes its skin: the Claude skin (default), the default look, or a copy of any Minecraft player's skin |
 
@@ -106,6 +107,10 @@ With a bow and arrows it shoots creepers, skeletons, flying mobs and anything it
 **Staying alive.** Its body has reflexes that run every tick, whatever Claude is doing. Under water it keeps track of how far the nearest air is, and once a bit more than half its air is gone, or sooner when the way back is long, it drops what it was doing and swims up (digging through a ceiling of natural blocks if it has to). If an action takes it under water a second time, the action stops and tells Claude to block the water or work from dry land. With low health (4 or less, or 6 or less against a group or a strong mob) it backs off, eats while the monsters are a few blocks behind, and only then fights again. Its status line warns Claude about trouble before it happens: no food, no armor or pickaxe, a tool about to break, a full inventory, night coming, a dark place without torches, air running out.
 
 **Working like a player.** Once `mine` starts on a tree it cuts the whole tree down, branches too, and when the top logs are out of reach it builds a pillar of dirt or cobblestone under them and takes it down again afterwards, so no half trees are left floating. Logs without natural leaves around them (a log house) are never touched. Doors and fence gates on its way open and close again behind it. In dark caves and rooms it places the torches it carries (`botAutoTorch`). It remembers the ground it dug out and `fill_holes` puts it back, bottom up, preferring dirt. `fish` finds open water, stands on the shore, casts with the right angle and reels in on a bite. A failed `place_block` now says which block is in the way and where there is room, instead of making it retry the same spot.
+
+**Remembering places and mistakes.** As it walks around it notes the useful blocks it sees (crafting tables, furnaces, smokers, blast furnaces, chests and barrels, beds, anvils, enchanting tables and the like, modded ones with the same names too) and, for chests it opened, what was inside. The nearest 8 are in its status every turn, so it goes back to the furnace it already has and checks the chest before gathering again, and places that were broken are forgotten. When it makes the very same tool call that already failed, or a tool keeps failing for the same reason, the result tells it so and asks for a different plan instead of a loop of retries.
+
+**Bodyguard.** Ask it to protect you, or use `/claude bot guard`, and it walks with you and attacks every monster within about 12 blocks of you that can see you, between turns too, without waiting for the monster to pick a target. Endermen are left alone unless angry, creepers only with a bow. `guard off`, `stay` or `stop` with stay ends it.
 
 **Learning from deaths.** Every death is saved with the cause, the place and biome, the time, what it was doing and what it carried. The last 5 are shown to Claude every turn, so it can see a pattern (no armor, mining at night, skeletons in the open) and avoid it. `botDeathMemory` changes how many.
 
@@ -128,13 +133,14 @@ The companion's tools:
 | `status` | Its health, food, armor, effects, inventory, current action, goal and notes |
 | `chat` | Says something in public chat |
 | `go_to`, `follow`, `stop` | Walks to coordinates (any distance, `y` optional), a player or a mob, follows someone, stops |
+| `guard` | Bodyguard mode on or off, also when you ask it in chat to protect you |
 | `mine`, `collect_items`, `break_block`, `place_block` | Gets and places blocks (whole trees at a time), picks up items |
 | `craft`, `smelt` | Crafts (also the planks and sticks a recipe needs), smelts and cooks |
 | `attack` | Hunts mobs within 64 blocks with its best weapon and jump hits, then picks up the loot |
 | `explore` | Walks in a direction until it finds a block or mob (`looking_for`), and reports biomes, mobs and ores seen |
 | `fish` | Fishes from the shore of open water nearby until it caught the number of fish asked for |
 | `fill_holes` | Fills the holes it dug nearby with dirt or cobblestone, bottom up (open to the sky, or also tunnels) |
-| `build` | Places up to 512 blocks between two corners as a fill, hollow box, walls, floor or roof |
+| `build` | Places up to 512 blocks between two corners as a fill, hollow box, walls, floor or roof, or at any list of `positions` (stairs, arches, letters) |
 | `eat`, `equip`, `give` | Eats, equips, gives or drops items |
 | `use_item`, `use_block`, `use_entity`, `container` | Right click on air, blocks and entities, chest deposit and withdraw |
 | `wait`, `set_goal`, `finish_goal`, `set_notes` | Waits for news (up to 50 seconds per call), manages its goal and its own notes |
@@ -267,6 +273,8 @@ Every Minecraft version and loader is its own small Gradle project. They all com
 ## Tested
 
 Version 1.4.0 was tested the same way. In a flooded stone tunnel with iron ore 24 blocks in, under a ceiling, the companion swam in, turned back in time twice (once digging up through the ceiling to breathe), never drowned, and `mine` then failed with the advice to block the water. A jungle tree and a fancy oak with branches were cut down whole from a single `mine` of 1 log (12 and 9 logs), with a dirt pillar for the top logs that was taken down again and no block left behind. It walked into a closed house through its door and back out, and the door was closed again both times. Shut in a dark stone box it placed a torch. `fill_holes` filled the 3 holes it had dug. With 4 health against two zombies it backed off, ate, came back and killed both, ending at 12 health. `fish` caught 2 cod from the shore of a pond with no wasted cast. On NeoForge 1.21.1 the tree came down whole and `fish` caught a salmon on the first cast.
+
+Version 1.5.0 was tested on Forge 1.20.1. Walking past a crafting table and a furnace put both in its status within seconds, and after it took bread from a chest the chest showed up with what was left inside (12 iron ingots, 3 bread); when the chest was broken it was forgotten. The same failing `place_block` made twice and three times came back with the warning to change the plan. `build` with a `positions` list placed the supported spots and explained the floating one. A zombie standing next to the player was left alone, then killed within seconds of `/claude bot guard`, and `guard` with `on` false turned it off again.
 
 Version 1.3.0 was tested on a Forge 47.4.28 dedicated server for Minecraft 1.20.1 and a NeoForge 21.1.267 one for 1.21.1, with `tests/fakeclaude.py` standing in for `claude -p` and `tests/mcclient.py`, which now prints the skin each player has and whether Mojang signed it. Both servers sent the Claude skin signed. On Forge, `/claude bot skin jeb_` copied that skin and `claude` brought ours back. The skin data was checked against Mojang's public key and its picture matches the SkinMC file pixel for pixel. Every bow shot hit two archer skeletons that were strafing 12 blocks away, 3 arrows each, and both were dead in about 6 seconds. A still creeper 18 blocks away took 3 arrows. Two creepers, one spawned 4 blocks from it, were shot dead while it backed off, and it took no damage. Against two archer skeletons with an iron sword, it ended three fights with 16, 20 and 20 health with a shield and 7, 4 and 4 without one. Deaths showed up in the next prompt with the cause, the place and the gear it had. On NeoForge 1.21.1 the bow, creeper and shield fights gave the same results, and it ended all three at full health. The Fabric jars share this code and were built, not retested.
 
