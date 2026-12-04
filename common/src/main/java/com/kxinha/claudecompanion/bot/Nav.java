@@ -33,6 +33,8 @@ final class Nav {
     private int noProgress;
     private double lastX, lastY, lastZ;
     private int doorWait;
+    private int placeWait;
+    private int placeFails;
     /** A door it opened on the way, closed again behind it like a player would (keeps mobs out of houses). */
     private BlockPos openedDoor;
     private St state = St.IDLE;
@@ -65,6 +67,7 @@ final class Nav {
             p.zza = 0;
             p.xxa = 0;
             p.setSprinting(false);
+            p.setShiftKeyDown(false);
         }
     }
 
@@ -191,6 +194,14 @@ final class Nav {
         }
         closeDoorBehind(p, w, n);
 
+        // Bridging and pillaring: the block goes in first
+        if (n.move() == PathSearch.BRIDGE || n.move() == PathSearch.PILLAR) {
+            St r = placeFor(p, w, prev, n);
+            if (r != null) return r;
+        } else if (p.isShiftKeyDown()) {
+            p.setShiftKeyDown(false);
+        }
+
         double tx = n.x() + 0.5, tz = n.z() + 0.5;
         double dx = tx - p.getX(), dz = tz - p.getZ();
         double horiz = Math.sqrt(dx * dx + dz * dz);
@@ -242,6 +253,45 @@ final class Nav {
         return St.WORKING;
     }
 
+    /** Puts the block a bridge or pillar step needs. Null when it is there and the bot can move on. */
+    private St placeFor(ServerPlayer p, World w, PathSearch.Step prev, PathSearch.Step n) {
+        BlockPos cell = new BlockPos(n.x(), n.y() - 1, n.z());
+        if (w.floor(cell.getX(), cell.getY(), cell.getZ())) {
+            placeFails = 0;
+            return null;
+        }
+        if (Inv.count(p, Inv.JUNK) == 0) return replan(p, "out of blocks to bridge or pillar with");
+        if (!w.air(cell.getX(), cell.getY(), cell.getZ()) && !w.passable(cell.getX(), cell.getY(), cell.getZ())) return null;
+        p.setSprinting(false);
+        p.zza = 0;
+        boolean pillar = n.move() == PathSearch.PILLAR;
+        if (pillar) {
+            // Jump, and at the top of the jump put the block where the feet were.
+            Body.face(p, n.x() + 0.5, n.z() + 0.5);
+            if (p.onGround() && p.getY() < cell.getY() + 0.5) p.setJumping(true);
+            if (p.getY() < cell.getY() + 1.0) return St.WORKING;
+        } else {
+            // Sneak at the edge so the momentum does not carry it off, then place against the floor it stands on.
+            p.setShiftKeyDown(true);
+            if (!p.onGround()) return St.WORKING;
+        }
+        if (placeWait-- > 0) return St.WORKING;
+        Body.lookAt(p, net.minecraft.world.phys.Vec3.atCenterOf(cell));
+        Inv.hold(p, Inv.JUNK);
+        String err = Body.place(p, cell);
+        if (err != null) {
+            placeWait = 4;
+            if (++placeFails > 5) {
+                placeFails = 0;
+                return replan(p, "could not " + (pillar ? "pillar up" : "bridge") + " (" + err + ")");
+            }
+            return St.WORKING;
+        }
+        placeWait = 2;
+        noProgress = 0;
+        return St.WORKING;
+    }
+
     private void closeDoorBehind(ServerPlayer p, World w, PathSearch.Step next) {
         BlockPos d = openedDoor;
         if (d == null) return;
@@ -290,7 +340,8 @@ final class Nav {
                 if (n.y() == prev.y() - 1) out.add(new BlockPos(n.x(), n.y(), n.z()));
             }
             case PathSearch.DIG_DOWN -> out.add(new BlockPos(n.x(), n.y(), n.z()));
-            case PathSearch.WALK -> {
+            case PathSearch.PILLAR -> out.add(new BlockPos(n.x(), n.y() + 1, n.z()));
+            case PathSearch.WALK, PathSearch.BRIDGE -> {
                 out.add(new BlockPos(n.x(), n.y() + 1, n.z()));
                 out.add(new BlockPos(n.x(), n.y(), n.z()));
             }

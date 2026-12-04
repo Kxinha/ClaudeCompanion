@@ -14,10 +14,11 @@ import net.minecraft.world.level.block.state.BlockState;
 /**
  * Incremental A* over block positions where the bot's feet can be. Runs a budget of nodes per server tick.
  * Moves: walk, diagonal, step up, drop down, swim, climb ladders, and when allowed dig through natural terrain
- * (sideways, stairs up and down, straight down).
+ * (sideways, stairs up and down, straight down). With dirt or cobblestone in the bag it also bridges gaps and pillars up
+ * one block at a time, like a player crossing a ravine or climbing out of a hole.
  */
 final class PathSearch {
-    static final byte WALK = 0, UP = 1, DOWN = 2, SWIM = 3, CLIMB = 4, DIG_DOWN = 5;
+    static final byte WALK = 0, UP = 1, DOWN = 2, SWIM = 3, CLIMB = 4, DIG_DOWN = 5, BRIDGE = 6, PILLAR = 7;
 
     interface Goal {
         boolean reached(int x, int y, int z);
@@ -43,6 +44,8 @@ final class PathSearch {
         N parent;
         byte move;
         boolean closed;
+        /** Blocks placed on the way here, bridging or pillaring. */
+        int used;
 
         N(int x, int y, int z) {
             this.x = x;
@@ -59,6 +62,8 @@ final class PathSearch {
     private final Goal goal;
     private final boolean dig;
     private final int maxNodes;
+    /** Throwaway blocks it may place on this path. */
+    private final int blocks;
     private final Map<Long, N> nodes = new HashMap<>();
     private final PriorityQueue<N> open = new PriorityQueue<>((a, b) -> Double.compare(a.f, b.f));
     private final Map<BlockState, Double> digCost = new IdentityHashMap<>();
@@ -72,6 +77,7 @@ final class PathSearch {
         this.goal = goal;
         this.dig = dig;
         this.maxNodes = maxNodes;
+        this.blocks = dig ? Math.min(64, Inv.count(p, Inv.JUNK)) : 0;
         start = node(from.getX(), from.getY(), from.getZ());
         start.g = 0;
         start.h = goal.h(start.x, start.y, start.z);
@@ -116,6 +122,7 @@ final class PathSearch {
     }
 
     private void offer(N from, int x, int y, int z, double cost, byte move) {
+        if ((move == BRIDGE || move == PILLAR) && from.used >= blocks) return;
         N n = node(x, y, z);
         if (n.closed) return;
         double g = from.g + cost;
@@ -126,6 +133,7 @@ final class PathSearch {
         n.f = g + n.h * WEIGHT;
         n.parent = from;
         n.move = move;
+        n.used = from.used + (move == BRIDGE || move == PILLAR ? 1 : 0);
         open.add(n);
     }
 
@@ -169,6 +177,11 @@ final class PathSearch {
         return s != null && World.openable(s) || t != null && World.openable(t);
     }
 
+    /** Standing on something solid, or on a block it will have placed by then. */
+    private boolean onFloor(N c) {
+        return c.move == BRIDGE || c.move == PILLAR || w.floor(c.x, c.y - 1, c.z);
+    }
+
     private void expand(N c) {
         int x = c.x, y = c.y, z = c.z;
         boolean inWater = w.water(x, y, z);
@@ -194,6 +207,10 @@ final class PathSearch {
             } else if (dig && w.floor(nx, y - 1, nz)) {
                 double a = feetClear(nx, y, nz), b = clear(nx, y + 1, nz, true);
                 if (a >= 0 && b >= 0) offer(c, nx, y, nz, 1 + a + b + danger(nx, y, nz), WALK);
+            } else if (blocks > 0 && !inWater && onFloor(c) && w.air(nx, y - 1, nz) && w.passable(nx, y, nz) && w.passable(nx, y + 1, nz)
+                    && !w.water(nx, y, nz)) {
+                // Bridge: put a block where the floor is missing and walk on. Dearer than walking around a small hole.
+                offer(c, nx, y, nz, 4 + danger(nx, y, nz), BRIDGE);
             }
 
             // One up
@@ -222,6 +239,11 @@ final class PathSearch {
                 double a = clear(nx, y + 1, nz, true), b = clear(nx, y, nz, false), e = feetClear(nx, y - 1, nz);
                 if (a >= 0 && b >= 0 && e >= 0 && (a + b + e) > 0) offer(c, nx, y - 1, nz, 1.5 + a + b + e + danger(nx, y - 1, nz), DOWN);
             }
+        }
+
+        // Pillar: jump and put a block under the feet, to climb out of holes and up walls it may not dig.
+        if (blocks > 0 && !inWater && onFloor(c) && !w.climbable(x, y, z) && w.passable(x, y + 2, z) && w.air(x, y, z)) {
+            offer(c, x, y + 1, z, 5, PILLAR);
         }
 
         // Ladders and vines

@@ -39,6 +39,7 @@ final class BotPrompt {
                 mine cuts a tree down whole once it starts on one (it pillars up with dirt or cobblestone for the top logs, so carry some), \
                 never leave half trees floating. \
                 Doors and fence gates on the way open by themselves and close behind you. \
+                Paths bridge over gaps and pillar out of pits with dirt or cobblestone, so keep a stack of either in the bag. \
                 Do not leave holes around the base: after digging near it, call fill_holes. \
                 Carry torches when you go underground or into dark buildings; you place them by yourself in dark spots. \
                 To fish, use the fish tool with a fishing rod, it finds water and stands on the shore; never cast on dry ground. \
@@ -50,6 +51,7 @@ final class BotPrompt {
 
                 Fighting:
                 You fight back on your own against monsters that attack you or %4$s, help when %4$s hits a monster, run from creepers, \
+                pick the most dangerous target first, hit and step back, dodge arrows, pillar up out of reach when surrounded, \
                 back off and eat when your health gets low (4 or less, or 6 or less against a strong mob or a group), eat when hungry and put on better armor. \
                 When %4$s asks you to protect, guard or defend them, call guard: you stay with them and fight monsters near them by yourself. \
                 With low health, avoid fights: heal first (eat until food is full, then wait), and keep away from monsters at night. \

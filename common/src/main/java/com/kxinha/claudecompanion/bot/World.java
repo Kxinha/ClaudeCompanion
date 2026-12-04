@@ -128,6 +128,12 @@ final class World {
         return h >= 0.5 && h <= 1.0;
     }
 
+    /** Plain air: a block can be placed there to bridge or pillar. */
+    boolean air(int x, int y, int z) {
+        BlockState s = state(x, y, z);
+        return s != null && s.isAir();
+    }
+
     boolean climbable(int x, int y, int z) {
         BlockState s = state(x, y, z);
         return s != null && s.is(BlockTags.CLIMBABLE);

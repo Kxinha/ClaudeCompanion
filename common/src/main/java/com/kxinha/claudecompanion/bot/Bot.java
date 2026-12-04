@@ -77,6 +77,15 @@ public final class Bot {
     boolean combatUsing;
     /** Shield stays up until this tick, facing shieldFrom: an arrow is on its way. */
     int shieldUntil;
+    /** Side it steps to when dodging arrows, flipped now and then. */
+    int strafeDir = 1;
+    /** Blocks still to put under itself while pillaring away from a crowd, and the spot it started from. */
+    private int pillarLeft;
+    private BlockPos pillarBase;
+    private int pillarTicks;
+    /** Top of the pillar it waits on until it healed or the crowd is gone. */
+    private BlockPos perch;
+    private int perchQuiet;
     Vec3 shieldFrom;
     private final List<Object[]> later = new ArrayList<>();
     volatile String lastDeath = "";
@@ -552,6 +561,7 @@ public final class Bot {
 
     /** Busy running away, or the mob it fights is close: no time to stop and eat. */
     private boolean inMelee(ServerPlayer p) {
+        if (perch != null) return false;
         if (fleeTicks > 0) {
             for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(9), m -> m.isAlive() && m.getTarget() == p)) {
                 if (m.distanceTo(p) < 8) return true;
@@ -569,9 +579,16 @@ public final class Bot {
      */
     private boolean defend(ServerPlayer p) {
         ServerPlayer o = owner();
+        if (pillarLeft > 0) return pillarTick(p);
+        if (perch != null && perchTick(p)) return true;
         if (fleeTicks > 0 && fleeFrom != null) {
             fleeTicks--;
             if (!runFrom(p, fleeFrom, o)) {
+                if (meleeCrowd(p, 5) >= 1 && startPillar(p)) {
+                    fleeTicks = 0;
+                    session.event("Cornered at " + Actions.fmt(p.blockPosition()) + ": pillared up out of reach to heal.", true);
+                    return true;
+                }
                 if (Fight.hasShield(p)) {
                     // Cornered: face it behind the shield, which stops most of a blast.
                     combatTick = tickCount;
@@ -584,6 +601,26 @@ public final class Bot {
             return true;
         }
         for (Creeper c : p.serverLevel().getEntitiesOfClass(Creeper.class, p.getBoundingBox().inflate(5))) {
+            // Early in the fuse, a charged sword hit knocks it back and the fuse stops: hit instead of running.
+            boolean hitFirst = Fight.meleeCreeper(p) && c.getSwelling(1f) < 0.45f && p.getAttackStrengthScale(0.5f) >= 0.9f
+                    && Fight.reach(p, c) <= Fight.REACH + 0.6 && p.hasLineOfSight(c);
+            if (hitFirst) {
+                Fight.holdWeapon(p);
+                Body.lookAt(p, c);
+                if (Fight.reach(p, c) <= Fight.REACH) {
+                    if (Fight.blocking(p)) p.stopUsingItem();
+                    p.setSprinting(true);
+                    p.attack(c);
+                    p.swing(net.minecraft.world.InteractionHand.MAIN_HAND, true);
+                    p.setSprinting(false);
+                    fightTarget = c.getUUID();
+                    fightChase.backoff = 14;
+                } else {
+                    p.zza = 1;
+                }
+                combatTick = tickCount;
+                return true;
+            }
             if (c.getSwellDir() > 0 && c.distanceTo(p) < 4.5) {
                 nav.stop(p);
                 fleeFrom = c.position();
@@ -619,21 +656,29 @@ public final class Bot {
             nav.stop(p);
         }
         int threats = 0;
-        if (t == null) {
+        if (t == null || fightTicks % 20 == 19) {
+            // Who first: what attacks it, shooters, a creeper coming close, the nearly dead; then the nearest.
             LivingEntity best = null;
+            double bestScore = Double.MAX_VALUE;
             for (LivingEntity m : threats(p, o)) {
                 threats++;
-                if (best == null || m.distanceTo(p) < best.distanceTo(p)) best = m;
+                double sc = targetScore(p, m);
+                if (sc < bestScore) {
+                    bestScore = sc;
+                    best = m;
+                }
             }
-            if (best == null) {
+            if (best == null && t == null) {
                 fleeRounds = 0;
                 return false;
             }
-            fightTarget = best.getUUID();
-            fightTicks = 0;
-            fightChase.reset();
-            t = best;
-            nav.stop(p);
+            if (best != null && (t == null || best != t && bestScore < targetScore(p, t) - 3)) {
+                fightTarget = best.getUUID();
+                fightTicks = 0;
+                fightChase.reset();
+                t = best;
+                nav.stop(p);
+            }
         } else if (p.getHealth() <= 6) {
             threats = threats(p, o).size();
         }
@@ -642,6 +687,12 @@ public final class Bot {
         float hp = p.getHealth();
         boolean nearlyDead = hp <= 4 && t.getHealth() > 4;
         boolean weak = hp <= 6 && (Fight.weaponName(p) == null || threats >= 2 || t.getHealth() > 10);
+        int crowd = meleeCrowd(p, 6);
+        if (!(t instanceof Creeper) && (crowd >= 3 && hp <= 12 || (nearlyDead || weak) && crowd >= 2) && startPillar(p)) {
+            session.event(String.format(Locale.ROOT, "Surrounded by %d monsters at %.0f health: pillared up out of their reach to heal, "
+                    + "they cannot hit me up here.", crowd, hp), true);
+            return true;
+        }
         if (fleeRounds < 4 && !(t instanceof Creeper) && (nearlyDead || weak)) {
             fleeRounds++;
             fleeFrom = t.position();
@@ -655,7 +706,7 @@ public final class Bot {
             }
             return true;
         }
-        if (t instanceof Creeper && !Fight.wantsBow(p, t, fightChase)) {
+        if (t instanceof Creeper && !Fight.wantsBow(p, t, fightChase) && !Fight.meleeCreeper(p)) {
             // Out of arrows or out of sight: never walk up to a creeper.
             fightTarget = null;
             ignoreUntil.put(t.getUUID(), tickCount + 100);
@@ -672,15 +723,111 @@ public final class Bot {
         return true;
     }
 
+    /** Lower is attacked first. */
+    private double targetScore(ServerPlayer p, LivingEntity m) {
+        double d = m.distanceTo(p);
+        double sc = d;
+        if (m instanceof Mob mob && mob.getTarget() == p) sc -= 3;
+        if (m instanceof net.minecraft.world.entity.monster.RangedAttackMob) sc -= 2;
+        if (m instanceof Creeper && d < 7) sc -= 4;
+        if (m.getHealth() <= 6) sc -= 2;
+        return sc;
+    }
+
+    /** Melee monsters close by that are after it (shooters and creepers do not count). */
+    private int meleeCrowd(ServerPlayer p, double r) {
+        int n = 0;
+        for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(r),
+                m -> m.isAlive() && m instanceof Enemy && m.getTarget() == p)) {
+            if (m instanceof Creeper || m instanceof net.minecraft.world.entity.monster.RangedAttackMob) continue;
+            if (m.distanceTo(p) <= r) n++;
+        }
+        return n;
+    }
+
+    /** Starts building a 2 block pillar under itself, the old trick against zombies. False when it cannot. */
+    private boolean startPillar(ServerPlayer p) {
+        if (perch != null || !p.onGround() || p.isInWater() || p.onClimbable() || Inv.count(p, Inv.JUNK) < 2) return false;
+        if (!p.serverLevel().noCollision(p, p.getBoundingBox().move(0, 2.5, 0))) return false;
+        nav.stop(p);
+        if (action != null && !action.done()) stopCurrent(p, "surrounded, pillared up to survive");
+        pillarBase = p.blockPosition();
+        pillarLeft = 2;
+        pillarTicks = 0;
+        fightTarget = null;
+        combatTick = tickCount;
+        return true;
+    }
+
+    private boolean pillarTick(ServerPlayer p) {
+        combatTick = tickCount;
+        p.zza = 0;
+        p.xxa = 0;
+        p.setSprinting(false);
+        if (++pillarTicks > 80) {
+            pillarLeft = 0;
+            return false;
+        }
+        int placed = 2 - pillarLeft;
+        BlockPos cell = pillarBase.above(placed);
+        if (p.onGround() && p.getY() < cell.getY() + 0.5) p.setJumping(true);
+        if (p.getY() >= cell.getY() + 1.0) {
+            Body.lookAt(p, Vec3.atCenterOf(cell));
+            Inv.hold(p, Inv.JUNK);
+            if (Body.place(p, cell) == null) pillarLeft--;
+        }
+        if (pillarLeft == 0) {
+            perch = pillarBase.above(2);
+            perchQuiet = 0;
+        }
+        return true;
+    }
+
+    /** On the pillar: hit what comes in reach, let the eating reflex heal, come down when it is safe. */
+    private boolean perchTick(ServerPlayer p) {
+        if (p.blockPosition().distManhattan(perch) > 1 || p.getY() < perch.getY() - 0.5) {
+            perch = null;
+            return false;
+        }
+        combatTick = tickCount;
+        p.zza = 0;
+        p.xxa = 0;
+        int crowd = meleeCrowd(p, 8);
+        perchQuiet = crowd == 0 ? perchQuiet + 1 : 0;
+        if (perchQuiet > 60 || p.getHealth() >= 18 && crowd <= 1) {
+            session.event("Coming down from the pillar at " + Actions.fmt(perch) + ", health " + Math.round(p.getHealth()) + "/20.", false);
+            perch = null;
+            return false;
+        }
+        // Shooters reach it up here: deal with them normally.
+        if (Fight.shooterAiming(p) != null) {
+            perch = null;
+            return false;
+        }
+        for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(4), m -> m.isAlive() && m instanceof Enemy)) {
+            if (Fight.reach(p, m) <= Fight.REACH && p.hasLineOfSight(m)) {
+                Fight.holdWeapon(p);
+                Body.lookAt(p, m);
+                if (p.getAttackStrengthScale(0.5f) >= 0.95f) {
+                    p.attack(m);
+                    p.swing(net.minecraft.world.InteractionHand.MAIN_HAND, true);
+                }
+                break;
+            }
+        }
+        return true;
+    }
+
     /** Mobs worth fighting right now. */
     private List<LivingEntity> threats(ServerPlayer p, ServerPlayer o) {
         LivingEntity hurtBy = p.getLastHurtByMob();
         LivingEntity ownerHit = o != null && o.level() == p.level() && o.tickCount - o.getLastHurtMobTimestamp() < 100 ? o.getLastHurtMob() : null;
         List<LivingEntity> out = new ArrayList<>();
         boolean bow = Fight.bowSlot(p) >= 0;
+        boolean melee = Fight.meleeCreeper(p);
         boolean guarding = rec.guard && o != null && o.level() == p.level() && !o.isSpectator();
         for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(24),
-                m -> m.isAlive() && (bow || !(m instanceof Creeper)) && !ignoreUntil.containsKey(m.getUUID()))) {
+                m -> m.isAlive() && (bow || melee || !(m instanceof Creeper)) && !ignoreUntil.containsKey(m.getUUID()))) {
             if (!Actions.attackable(this, m, p) || m instanceof IronGolem) continue;
             double d = m.distanceTo(p);
             LivingEntity tg = m.getTarget();
