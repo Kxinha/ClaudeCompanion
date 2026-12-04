@@ -15,10 +15,10 @@ import net.minecraft.world.level.block.state.BlockState;
  * Incremental A* over block positions where the bot's feet can be. Runs a budget of nodes per server tick.
  * Moves: walk, diagonal, step up, drop down, swim, climb ladders, and when allowed dig through natural terrain
  * (sideways, stairs up and down, straight down). With dirt or cobblestone in the bag it also bridges gaps and pillars up
- * one block at a time, like a player crossing a ravine or climbing out of a hole.
+ * one block at a time, like a player crossing a ravine or climbing out of a hole. Gaps of one or two blocks are jumped.
  */
 final class PathSearch {
-    static final byte WALK = 0, UP = 1, DOWN = 2, SWIM = 3, CLIMB = 4, DIG_DOWN = 5, BRIDGE = 6, PILLAR = 7;
+    static final byte WALK = 0, UP = 1, DOWN = 2, SWIM = 3, CLIMB = 4, DIG_DOWN = 5, BRIDGE = 6, PILLAR = 7, JUMP = 8;
 
     interface Goal {
         boolean reached(int x, int y, int z);
@@ -64,6 +64,8 @@ final class PathSearch {
     private final int maxNodes;
     /** Throwaway blocks it may place on this path. */
     private final int blocks;
+    /** Sprinting needs food above 6; a two block gap needs a sprint jump. */
+    private final boolean sprint;
     private final Map<Long, N> nodes = new HashMap<>();
     private final PriorityQueue<N> open = new PriorityQueue<>((a, b) -> Double.compare(a.f, b.f));
     private final Map<BlockState, Double> digCost = new IdentityHashMap<>();
@@ -78,6 +80,7 @@ final class PathSearch {
         this.dig = dig;
         this.maxNodes = maxNodes;
         this.blocks = dig ? Math.min(64, Inv.count(p, Inv.JUNK)) : 0;
+        this.sprint = com.kxinha.claudecompanion.Config.botSprint && p.getFoodData().getFoodLevel() > 6;
         start = node(from.getX(), from.getY(), from.getZ());
         start.g = 0;
         start.h = goal.h(start.x, start.y, start.z);
@@ -182,6 +185,18 @@ final class PathSearch {
         return c.move == BRIDGE || c.move == PILLAR || w.floor(c.x, c.y - 1, c.z);
     }
 
+    /** An open hole: room for the body and the jump, and nothing to stand on below. */
+    private boolean gap(int x, int y, int z) {
+        return w.passable(x, y, z) && w.passable(x, y + 1, z) && w.passable(x, y + 2, z) && w.passable(x, y - 1, z)
+                && !w.floor(x, y - 1, z) && !w.water(x, y, z) && !w.water(x, y - 1, z);
+    }
+
+    /** It walked into this cell in the same direction, so it has speed for a long jump. */
+    private static boolean runUp(N c, int[] d) {
+        N a = c.parent;
+        return a != null && c.move == WALK && a.y == c.y && a.x == c.x - d[0] && a.z == c.z - d[1];
+    }
+
     private void expand(N c) {
         int x = c.x, y = c.y, z = c.z;
         boolean inWater = w.water(x, y, z);
@@ -211,6 +226,19 @@ final class PathSearch {
                     && !w.water(nx, y, nz)) {
                 // Bridge: put a block where the floor is missing and walk on. Dearer than walking around a small hole.
                 offer(c, nx, y, nz, 4 + danger(nx, y, nz), BRIDGE);
+            }
+
+            // Jump a gap of one or two blocks, no blocks needed. Two need a sprint and a straight run up.
+            if (!inWater && c.move != BRIDGE && c.move != PILLAR && w.floor(x, y - 1, z) && w.passable(x, y + 2, z) && gap(nx, y, nz)) {
+                for (int g = 2; g <= 3; g++) {
+                    int lx = x + d[0] * g, lz = z + d[1] * g;
+                    if (g == 3 && !(sprint && runUp(c, d))) break;
+                    if (w.standable(lx, y, lz) && w.floor(lx, y - 1, lz) && w.passable(lx, y + 2, lz) && !w.water(lx, y, lz)) {
+                        offer(c, lx, y, lz, 1.5 + g + danger(lx, y, lz), JUMP);
+                        break;
+                    }
+                    if (!gap(x + d[0] * g, y, z + d[1] * g)) break;
+                }
             }
 
             // One up

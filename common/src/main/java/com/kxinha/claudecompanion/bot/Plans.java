@@ -140,6 +140,42 @@ final class Plans {
                 };
             }
         }
+        // Look for the flattest open ground around that spot: little to fill, little to dig, no trees, water or buildings.
+        World w = new World(lvl);
+        List<BlockPos> clear = new ArrayList<>();
+        if (cx == null) {
+            Direction f = door.getOpposite();
+            Direction side = f.getClockWise();
+            double best = Double.MAX_VALUE;
+            int bx = 0, bz = 0, by = 0;
+            for (int fwd = 0; fwd <= 6; fwd++) {
+                for (int lat = -4; lat <= 4; lat++) {
+                    for (int dy = -1; dy <= 1; dy++) {
+                        if (cy != null && dy != 0) continue;
+                        int ox = f.getStepX() * fwd + side.getStepX() * lat, oz = f.getStepZ() * fwd + side.getStepZ() * lat;
+                        double c = siteCost(lvl, w, x1 + ox, z1 + oz, x2 + ox, z2 + oz, y + dy, height, null);
+                        if (c < 0) continue;
+                        c += 0.4 * (fwd + Math.abs(lat)) + 1.5 * Math.abs(dy);
+                        if (c < best) {
+                            best = c;
+                            bx = ox;
+                            bz = oz;
+                            by = dy;
+                        }
+                    }
+                }
+            }
+            if (best == Double.MAX_VALUE) {
+                return "No open ground in front of you for a " + width + "x" + depth + " house: trees, water, steep hills or buildings are in the way. "
+                        + "Walk to flatter open ground, turn to face it and try again, or give x, y and z.";
+            }
+            x1 += bx;
+            x2 += bx;
+            z1 += bz;
+            z2 += bz;
+            y += by;
+        }
+        siteCost(lvl, w, x1, z1, x2, z2, y, height, clear);
         int dx = switch (door) { case EAST -> x2; case WEST -> x1; default -> (x1 + x2) / 2; };
         int dz = switch (door) { case SOUTH -> z2; case NORTH -> z1; default -> (z1 + z2) / 2; };
         BlockPos doorPos = new BlockPos(dx, y, dz);
@@ -170,16 +206,20 @@ final class Plans {
                 }
             }
         }
+        // Furniture along the back wall, seen from the door: table and furnace on the left, bed in the middle, chest on the right.
+        Room room = new Room(x1 + 1, z1 + 1, x2 - 1, z2 - 1, y, door);
+        BlockPos table = room.at(0, 0), furnace = room.at(0, 1), chest = room.at(room.umax, 0);
+        BlockPos bedFoot = room.at(room.umax / 2, 1), bedStand = room.at(room.umax / 2, 2);
+        BlockPos inside = doorPos.relative(door.getOpposite());
         List<BlockPos> lights = new ArrayList<>();
         if (torches) {
-            lights.add(new BlockPos(x1 + 1, y, z1 + 1));
-            lights.add(new BlockPos(x2 - 1, y, z2 - 1));
+            lights.add(room.at(0, room.vmax));
+            lights.add(room.at(room.umax, room.vmax));
             if (width * depth >= 40) {
-                lights.add(new BlockPos(x1 + 1, y, z2 - 1));
-                lights.add(new BlockPos(x2 - 1, y, z1 + 1));
+                lights.add(room.at(room.umax, 2));
+                lights.add(room.at(0, 3));
             }
-            BlockPos inside = doorPos.relative(door.getOpposite());
-            lights.removeIf(inside::equals);
+            for (BlockPos taken : List.of(table, furnace, chest, bedFoot, room.at(room.umax / 2, 0), inside, bedStand)) lights.removeIf(taken::equals);
         }
 
         // Materials.
@@ -220,12 +260,25 @@ final class Plans {
         String where = Actions.fmt(new BlockPos(x1, y, z1)) + " to " + Actions.fmt(new BlockPos(x2, y + height, z2));
         Seq s = new Seq("build_house", "House " + width + "x" + depth + " from " + where + ", door at " + Actions.fmt(doorPos)
                 + " facing " + door.getName());
+        if (!clear.isEmpty()) s.step("clearing", new Clear(clear), true);
         if (!floor.isEmpty()) s.step("floor", new Actions.Build(wall.filter, wall.name, floor), true);
         s.step("walls", new Actions.Build(wall.filter, wall.name, walls), false);
         if (!glass.isEmpty()) s.step("windows", new Actions.Build(glassF, "glass", glass), true);
         s.step("roof", new Actions.Build(roofM.filter, roofM.name, roof), false);
         Predicate<ItemStack> doorF = st -> st.is(ItemTags.DOORS);
         if (Inv.count(p, doorF) > 0) s.step("door", new Actions.Place(doorF, "door", doorPos), true);
+        List<String> missing = new ArrayList<>();
+        Predicate<ItemStack> bedF = st -> st.is(ItemTags.BEDS);
+        if (Inv.count(p, bedF) > 0) s.step("bed", new Actions.Place(bedF, "bed", bedFoot, bedStand), true);
+        else missing.add("a bed (3 wool and 3 planks)");
+        Predicate<ItemStack> tableF = st -> st.is(Items.CRAFTING_TABLE);
+        if (Inv.count(p, tableF) > 0) s.step("crafting table", new Actions.Place(tableF, "crafting table", table), true);
+        Predicate<ItemStack> furnaceF = st -> st.is(Items.FURNACE);
+        if (Inv.count(p, furnaceF) > 0) s.step("furnace", new Actions.Place(furnaceF, "furnace", furnace), true);
+        else missing.add("a furnace (8 cobblestone)");
+        Predicate<ItemStack> chestF = st -> st.is(Items.CHEST);
+        if (Inv.count(p, chestF) > 0) s.step("chest", new Actions.Place(chestF, "chest", chest), true);
+        else missing.add("a chest (8 planks)");
         int torchN = Inv.count(p, st -> st.is(Items.TORCH));
         if (torchN > 0 && !lights.isEmpty()) {
             s.step("torches", new Actions.Build(st -> st.is(Items.TORCH), "torch", lights.subList(0, Math.min(torchN, lights.size()))), true);
@@ -234,8 +287,132 @@ final class Plans {
             s.step("note", new Note("no door in the inventory, the doorway at " + Actions.fmt(doorPos)
                     + " is open: craft a door (6 planks at a crafting table) and place_block it there"), true);
         }
+        if (!missing.isEmpty()) {
+            s.step("furniture", new Note("spots left inside for " + String.join(", ", missing) + ": bed foot at " + Actions.fmt(bedFoot)
+                    + ", furnace at " + Actions.fmt(furnace) + ", chest at " + Actions.fmt(chest)), true);
+        }
         b.rememberHome(p, new BlockPos((x1 + x2) / 2, y, (z1 + z2) / 2));
         return s;
+    }
+
+    /** The inside of a house in door relative steps: u along the back wall from the left, v from the back wall towards the door. */
+    private static final class Room {
+        final int ix1, iz1, ix2, iz2, y, umax, vmax;
+        final Direction door;
+
+        Room(int ix1, int iz1, int ix2, int iz2, int y, Direction door) {
+            this.ix1 = ix1;
+            this.iz1 = iz1;
+            this.ix2 = ix2;
+            this.iz2 = iz2;
+            this.y = y;
+            this.door = door;
+            boolean ns = door == Direction.NORTH || door == Direction.SOUTH;
+            umax = ns ? ix2 - ix1 : iz2 - iz1;
+            vmax = ns ? iz2 - iz1 : ix2 - ix1;
+        }
+
+        BlockPos at(int u, int v) {
+            u = Math.max(0, Math.min(umax, u));
+            v = Math.max(0, Math.min(vmax, v));
+            return switch (door) {
+                case SOUTH -> new BlockPos(ix1 + u, y, iz1 + v);
+                case NORTH -> new BlockPos(ix2 - u, y, iz2 - v);
+                case EAST -> new BlockPos(ix1 + v, y, iz2 - u);
+                default -> new BlockPos(ix2 - v, y, iz1 + u);
+            };
+        }
+    }
+
+    /**
+     * How much work a house spot is: blocks to fill under the floor plus blocks to dig out of the room.
+     * Negative when the spot is no good (water, lava, trees, someone's blocks). Fills clear with what has to be dug.
+     */
+    private static double siteCost(ServerLevel lvl, World w, int x1, int z1, int x2, int z2, int y, int height, List<BlockPos> clear) {
+        double fill = 0;
+        int dig = 0;
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int x = x1; x <= x2; x++) {
+            for (int z = z1; z <= z2; z++) {
+                BlockState f = lvl.getBlockState(m.set(x, y - 1, z));
+                if (!f.getFluidState().isEmpty()) return -1;
+                if (f.canBeReplaced()) {
+                    fill++;
+                    if (lvl.getBlockState(m.set(x, y - 2, z)).canBeReplaced()) fill += 2;
+                }
+            }
+        }
+        List<BlockPos> out = new ArrayList<>();
+        for (int h = height; h >= 0; h--) {
+            for (int x = x1; x <= x2; x++) {
+                for (int z = z1; z <= z2; z++) {
+                    BlockState s = lvl.getBlockState(m.set(x, y + h, z));
+                    if (s.isAir()) continue;
+                    if (!s.getFluidState().isEmpty()) {
+                        if (clear == null) return -1;
+                        continue;
+                    }
+                    if (s.canBeReplaced()) continue;
+                    boolean plant = s.getCollisionShape(lvl, m).isEmpty();
+                    boolean ok = !s.hasBlockEntity() && !s.is(net.minecraft.tags.BlockTags.LOGS) && !s.is(net.minecraft.tags.BlockTags.LEAVES)
+                            && (plant || w.natural(s)) && s.getDestroySpeed(lvl, m) >= 0;
+                    if (!ok) {
+                        if (clear == null) return -1;
+                        continue;
+                    }
+                    dig++;
+                    out.add(m.immutable());
+                }
+            }
+        }
+        if (clear == null && (dig > 80 || fill > (x2 - x1 + 1) * (z2 - z1 + 1) + 20)) return -1;
+        if (clear != null) clear.addAll(out);
+        return fill + dig * 1.5;
+    }
+
+    /** Breaks blocks one by one, top first, so a house spot is open before the walls go up. */
+    static final class Clear extends Action {
+        private final List<BlockPos> todo;
+        private Actions.BreakAt cur;
+        private int broke, failedN;
+        private String lastErr = "";
+
+        Clear(List<BlockPos> spots) {
+            super("clear");
+            todo = new ArrayList<>(spots);
+            todo.sort((a, c) -> Integer.compare(c.getY(), a.getY()));
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            snapshot(p);
+            status = broke + " cleared, " + todo.size() + " left";
+            if (cur == null) {
+                while (!todo.isEmpty() && p.serverLevel().getBlockState(todo.get(0)).canBeReplaced()) todo.remove(0);
+                if (todo.isEmpty()) {
+                    ok("cleared " + broke + " blocks" + (failedN > 0 ? ", " + failedN + " could not be broken (" + lastErr + ")" : ""));
+                    return;
+                }
+                cur = new Actions.BreakAt(todo.remove(0));
+            }
+            cur.ticks++;
+            cur.tick(b, p);
+            if (!cur.done()) return;
+            cur.cleanup(b, p);
+            if (cur.failed) {
+                lastErr = cur.result();
+                if (++failedN > 8) fail("cleared " + broke + " blocks, then too many failed (" + lastErr + ")");
+            } else {
+                broke++;
+            }
+            cur = null;
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (cur != null) cur.cleanup(b, p);
+            b.nav.stop(p);
+        }
     }
 
     private static Material pick(ServerPlayer p, String q, int needAll, int needWalls) {
@@ -274,6 +451,276 @@ final class Plans {
         @Override
         void tick(Bot b, ServerPlayer p) {
             ok(text);
+        }
+    }
+
+    // Farm
+
+    static final Predicate<ItemStack> HOE = st -> st.getItem() instanceof net.minecraft.world.item.HoeItem;
+    private static final net.minecraft.world.item.Item[] SEEDS = {Items.CARROT, Items.POTATO, Items.WHEAT_SEEDS, Items.BEETROOT_SEEDS};
+
+    static boolean seed(ItemStack st) {
+        for (var i : SEEDS) if (st.is(i)) return true;
+        return false;
+    }
+
+    private static boolean tillable(BlockState s) {
+        return s.is(net.minecraft.world.level.block.Blocks.DIRT) || s.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK);
+    }
+
+    /** Harvests grown crops around, replants them, and tills and plants new plots next to water. */
+    static Object farm(Bot b, ServerPlayer p, int radius, int max) {
+        ServerLevel lvl = p.serverLevel();
+        BlockPos c = p.blockPosition();
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        List<BlockPos> ripe = new ArrayList<>(), empty = new ArrayList<>();
+        BlockPos water = null;
+        double wd = Double.MAX_VALUE;
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                for (int dy = -3; dy <= 3; dy++) {
+                    m.set(c.getX() + dx, c.getY() + dy, c.getZ() + dz);
+                    BlockState s = lvl.getBlockState(m);
+                    if (s.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop && crop.isMaxAge(s)) ripe.add(m.immutable());
+                    else if (s.is(net.minecraft.world.level.block.Blocks.FARMLAND) && lvl.getBlockState(m.above()).isAir()) empty.add(m.immutable());
+                    else if (s.getFluidState().is(net.minecraft.tags.FluidTags.WATER) && s.getFluidState().isSource()
+                            && lvl.getBlockState(m.above()).isAir()) {
+                        double d = m.distSqr(c);
+                        if (d < wd) {
+                            wd = d;
+                            water = m.immutable();
+                        }
+                    }
+                }
+            }
+        }
+        boolean hoe = Inv.count(p, HOE) > 0;
+        int seeds = Inv.count(p, Plans::seed);
+        List<BlockPos> plots = new ArrayList<>();
+        Seq seq = new Seq("farm", "Farm");
+        if (water == null && hoe && Inv.count(p, st -> st.is(Items.WATER_BUCKET)) > 0) {
+            // No water around: dig a hole in the ground in front and pour the bucket in, the middle of a 9x9 field.
+            BlockPos hole = p.blockPosition().relative(p.getDirection(), 3).below();
+            for (int dy = 2; dy >= -2; dy--) {
+                BlockPos h = hole.above(dy);
+                if (tillable(lvl.getBlockState(h)) && lvl.getBlockState(h.above()).canBeReplaced()) {
+                    hole = h;
+                    break;
+                }
+            }
+            if (tillable(lvl.getBlockState(hole))) {
+                water = hole;
+                seq.step("hole", new Actions.BreakAt(hole), false);
+                seq.step("water", new Pour(hole), false);
+            }
+        }
+        if (water != null && hoe) {
+            for (int dx = -4; dx <= 4; dx++) {
+                for (int dz = -4; dz <= 4; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    BlockPos t = water.offset(dx, 0, dz);
+                    BlockState s = lvl.getBlockState(t);
+                    BlockState above = lvl.getBlockState(t.above());
+                    if ((tillable(s) || s.is(net.minecraft.world.level.block.Blocks.FARMLAND))
+                            && (above.isAir() || above.canBeReplaced() && above.getFluidState().isEmpty())
+                            && !empty.contains(t)) plots.add(t);
+                }
+            }
+            BlockPos wc = water;
+            plots.sort(java.util.Comparator.comparingDouble(x -> x.distSqr(wc)));
+        }
+        if (ripe.isEmpty() && empty.isEmpty() && plots.isEmpty()) {
+            if (!hoe) return "No grown crops or farmland here, and you have no hoe to make some. Craft a hoe: 2 planks or cobblestone and 2 sticks.";
+            return "No water within " + radius + " blocks to farm next to, and no water bucket. Go near a river or lake (crops need water within 4 blocks), "
+                    + "or fill a bucket (3 iron ingots) with use_block on water and bring it.";
+        }
+        List<BlockPos> work = new ArrayList<>(ripe);
+        work.addAll(empty);
+        for (BlockPos t : plots) if (work.size() < max + ripe.size()) work.add(t);
+        seq.step("fields", new Farm(work), false);
+        seq.step("pick up", new Actions.Collect(st -> true, 6), true);
+        if (seeds == 0 && ripe.isEmpty()) {
+            seq.step("note", new Note("no seeds to plant: break grass for wheat seeds, or get carrots and potatoes from villages and zombies"), true);
+        }
+        if (water != null) b.rememberBuilt(p, water, "farm", "the farm you made, run farm there to harvest and replant");
+        else if (!ripe.isEmpty()) b.rememberBuilt(p, ripe.get(0), "farm", "a farm, run farm there to harvest and replant");
+        return seq;
+    }
+
+    /** Empties a water bucket into a hole. */
+    static final class Pour extends Action {
+        private final BlockPos hole;
+        private int poured;
+
+        Pour(BlockPos hole) {
+            super("pour");
+            this.hole = hole;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            if (p.serverLevel().getFluidState(hole).is(net.minecraft.tags.FluidTags.WATER)) {
+                ok("water poured at " + Actions.fmt(hole));
+                return;
+            }
+            // Right next to it, so the look ray goes into the hole and not onto the ground before it.
+            if (Math.hypot(p.getX() - hole.getX() - 0.5, p.getZ() - hole.getZ() - 0.5) > 1.6 || p.getY() < hole.getY() + 0.9) {
+                if (b.nav.state() != Nav.St.WORKING) {
+                    PathSearch.Goal near = PathSearch.near(hole.getX() + 0.5, hole.getY() + 1, hole.getZ() + 0.5, 1.5);
+                    b.nav.go(new PathSearch.Goal() {
+                        @Override public boolean reached(int x, int y, int z) {
+                            return y == hole.getY() + 1 && !(x == hole.getX() && z == hole.getZ()) && near.reached(x, y, z);
+                        }
+
+                        @Override public double h(int x, int y, int z) {
+                            return near.h(x, y, z);
+                        }
+                    }, false);
+                }
+                Nav.St st = b.nav.tick(p);
+                if (st == Nav.St.FAILED) fail("could not get to the hole (" + b.nav.error + ")");
+                if (st != Nav.St.ARRIVED) return;
+                b.nav.stop(p);
+            }
+            if (poured > 0) {
+                // Give flowing water a moment to show up.
+                if (++poured > 20) fail("the water did not land in the hole at " + Actions.fmt(hole) + ", it went next to it");
+                return;
+            }
+            if (!Inv.hold(p, st -> st.is(Items.WATER_BUCKET))) {
+                fail("no water bucket");
+                return;
+            }
+            // Aim at the far bottom corner, so the ray clears the near edge even from the side of the next block.
+            double ax = hole.getX() + 0.5 - p.getX(), az = hole.getZ() + 0.5 - p.getZ(), al = Math.max(0.01, Math.hypot(ax, az));
+            Body.lookAt(p, new net.minecraft.world.phys.Vec3(hole.getX() + 0.5 + 0.35 * ax / al, hole.getY() + 0.05, hole.getZ() + 0.5 + 0.35 * az / al));
+            p.gameMode.useItem(p, p.serverLevel(), p.getMainHandItem(), net.minecraft.world.InteractionHand.MAIN_HAND);
+            if (!p.getMainHandItem().is(Items.WATER_BUCKET)) poured = 1;
+            if (ticks > 60) fail("the water would not go into the hole at " + Actions.fmt(hole));
+        }
+    }
+
+    /** Works plot by plot: break a grown crop, till dirt, plant. */
+    static final class Farm extends Action {
+        private final List<BlockPos> todo;
+        /** Farmland emptied by a harvest, planted again once the drops (the seeds) are picked up. */
+        private final List<BlockPos> replant = new ArrayList<>();
+        private Actions.Collect pickup;
+        private BlockPos cur;
+        private Body.Digger digger;
+        private int harvested, tilled, planted, skipped, wait;
+
+        Farm(List<BlockPos> plots) {
+            super("farm");
+            todo = new ArrayList<>(plots);
+        }
+
+        private String report(ServerPlayer p) {
+            return "harvested " + harvested + ", tilled " + tilled + ", planted " + planted + (skipped > 0 ? ", " + skipped + " plots skipped" : "")
+                    + "." + gained(p);
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            snapshot(p);
+            status = harvested + " harvested, " + tilled + " tilled, " + planted + " planted";
+            if (wait > 0) {
+                wait--;
+                return;
+            }
+            ServerLevel lvl = p.serverLevel();
+            if (pickup != null) {
+                pickup.ticks++;
+                pickup.tick(b, p);
+                if (!pickup.done() && pickup.ticks < 200) return;
+                pickup.cleanup(b, p);
+                pickup = null;
+                todo.addAll(replant);
+                replant.clear();
+            }
+            if (cur == null) {
+                if (todo.isEmpty() && !replant.isEmpty()) {
+                    pickup = new Actions.Collect(st -> true, 8);
+                    return;
+                }
+                if (todo.isEmpty()) {
+                    ok(report(p));
+                    return;
+                }
+                // Nearest next, so it walks along the rows.
+                todo.sort(java.util.Comparator.comparingDouble(x -> x.distToCenterSqr(p.getX(), p.getY(), p.getZ())));
+                cur = todo.remove(0);
+            }
+            BlockState s = lvl.getBlockState(cur);
+            boolean crop = s.getBlock() instanceof net.minecraft.world.level.block.CropBlock;
+            BlockPos hit = crop ? cur.below() : cur;
+            if (Body.eyeDist(p, cur) > 4.2) {
+                if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.reach(new World(lvl), cur, 4.0), true);
+                Nav.St st = b.nav.tick(p);
+                if (st == Nav.St.FAILED) {
+                    skipped++;
+                    cur = null;
+                    b.nav.stop(p);
+                }
+                if (st != Nav.St.ARRIVED) return;
+                b.nav.stop(p);
+            }
+            // 1. A grown crop: break it (the drops are picked up after), then plant the farmland under it.
+            if (crop) {
+                if (digger == null) digger = new Body.Digger(cur);
+                int r = digger.tick(p, new StringBuilder());
+                if (r == 0) return;
+                digger = null;
+                if (r > 0) {
+                    harvested++;
+                    replant.add(hit);
+                } else {
+                    skipped++;
+                }
+                cur = null;
+                wait = 2;
+                return;
+            }
+            // 2. Something growing on top (grass, flowers): break it first.
+            BlockState above = lvl.getBlockState(cur.above());
+            if (!above.isAir() && !(above.getBlock() instanceof net.minecraft.world.level.block.CropBlock)) {
+                if (digger == null) digger = new Body.Digger(cur.above());
+                int r = digger.tick(p, new StringBuilder());
+                if (r == 0) return;
+                digger = null;
+                if (r < 0) {
+                    skipped++;
+                    cur = null;
+                }
+                return;
+            }
+            // 3. Till.
+            if (tillable(s)) {
+                if (!Inv.hold(p, HOE)) {
+                    fail("no hoe left, " + report(p));
+                    return;
+                }
+                Body.useOn(p, cur, Direction.UP, false);
+                if (lvl.getBlockState(cur).is(net.minecraft.world.level.block.Blocks.FARMLAND)) tilled++;
+                else skipped++;
+                wait = 3;
+                if (!lvl.getBlockState(cur).is(net.minecraft.world.level.block.Blocks.FARMLAND)) cur = null;
+                return;
+            }
+            // 4. Plant.
+            if (s.is(net.minecraft.world.level.block.Blocks.FARMLAND) && above.isAir() && Inv.hold(p, Plans::seed)) {
+                Body.useOn(p, cur, Direction.UP, false);
+                if (lvl.getBlockState(cur.above()).getBlock() instanceof net.minecraft.world.level.block.CropBlock) planted++;
+                wait = 3;
+            }
+            cur = null;
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (digger != null) digger.cancel(p);
+            if (pickup != null) pickup.cleanup(b, p);
+            b.nav.stop(p);
         }
     }
 

@@ -86,8 +86,9 @@ public final class BotTools {
                         "positions", "string", "Instead of corners, any list of x,y,z spots, for example \"10,64,5 11,64,5 12,65,5\". "
                                 + "Use it for shapes that are not boxes (stairs, arches, letters, a door frame) instead of many place_block calls."),
                 "item"));
-        a.add(tool("build_house", "Build a whole house in one go: fixes the floor, walls with a doorway, glass windows if you carry glass, "
-                        + "a flat roof, the door if you carry one and torches inside. Picks the material you have most of (planks, stone, logs...). "
+        a.add(tool("build_house", "Build a whole house in one go: picks the flattest open ground in front of you and clears it, fixes the floor, "
+                        + "walls with a doorway, glass windows if you carry glass, "
+                        + "a flat roof, the door, and a bed, crafting table, furnace and chest inside if you carry them, plus torches. Picks the material you have most of (planks, stone, logs...). "
                         + "Without coordinates it builds right in front of you with the door facing you. Far better than place_block one by one.",
                 props("width", "integer", "5 to 15, default 7.", "depth", "integer", "5 to 15, default 7.",
                         "height", "integer", "Wall height 3 to 5, default 3.",
@@ -100,6 +101,11 @@ public final class BotTools {
         a.add(tool("light_area", "Place torches on the ground around you wherever it is dark, spread about 7 blocks apart, so monsters stop spawning there. "
                         + "Use it to light up a base, a house, a farm or a cave.",
                 props("radius", "integer", "Default 12, max 24.")));
+        a.add(tool("farm", "Make and tend a farm in one go: harvests grown crops around you and plants them again, then tills dirt next to water "
+                        + "with your hoe and plants carrots, potatoes, wheat seeds or beetroot seeds. With no water near but a water bucket, it digs a hole "
+                        + "and pours the water in first. Run it again every few days near the farm to harvest. Needs a hoe for new fields.",
+                props("radius", "integer", "How far to look for crops and water, default 8, max 16.",
+                        "count", "integer", "Most new plots to make, default 24, max 80.")));
         a.add(tool("fish", "Fish with a fishing rod: finds open water nearby, stands on the shore next to it, casts into the water and reels in "
                         + "when a fish bites, again and again. Never fish on dry ground with use_item.",
                 props("count", "integer", "How many fish to catch, default 10, max 64.",
@@ -145,7 +151,7 @@ public final class BotTools {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
                     "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
-                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area" -> true;
+                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm" -> true;
             default -> false;
         };
     }
@@ -501,6 +507,10 @@ public final class BotTools {
                 if (x != null && Math.hypot(x - p.getX(), z - p.getZ()) > 48) return new Err("That corner is more than 48 blocks away, go_to there first.");
                 Object o = Plans.house(b, p, x, y, z, clamp(integer(a, "width", 7), 5, 15), clamp(integer(a, "depth", 7), 5, 15), clamp(integer(a, "height", 3), 3, 5),
                         str(a, "door", "").toLowerCase(Locale.ROOT), str(a, "material", ""), str(a, "roof", ""), bool(a, "windows", true), bool(a, "torches", true));
+                return o instanceof String msg ? new Err(msg) : o;
+            }
+            case "farm" -> {
+                Object o = Plans.farm(b, p, clamp(integer(a, "radius", 8), 3, 16), clamp(integer(a, "count", 24), 1, 80));
                 return o instanceof String msg ? new Err(msg) : o;
             }
             case "light_area" -> {

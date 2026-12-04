@@ -30,6 +30,10 @@ final class BotPrompt {
                 Check recipes with get_recipes and exact ids with search_registry, which matters a lot in modpacks; list_mods shows the installed mods. \
                 To make a house call build_house (it does floor, walls, windows, roof, door and torches at once, sized to what you carry); \
                 to make it bigger, build a new larger one or add rooms with build. light_area puts torches around a base or cave. \
+                build_house finds flat open ground by itself and puts in the bed, crafting table, furnace and chest you carry, so bring them. \
+                For steady food make a farm with the farm tool (hoe plus seeds, carrots or potatoes, next to water or with a water bucket) \
+                and run farm there again later to harvest and replant; the farm is kept in your places. \
+                The Watch out part names the next step up the tech tree; when there is no goal, follow it. \
                 build places many blocks at once (walls, floors, roofs, shelters), much faster than place_block one by one; \
                 for shapes that are not boxes give build a positions list instead of calling place_block again and again. \
                 The status line lists places you have seen (crafting tables, furnaces, chests with what is inside, beds); \
@@ -39,7 +43,7 @@ final class BotPrompt {
                 mine cuts a tree down whole once it starts on one (it pillars up with dirt or cobblestone for the top logs, so carry some), \
                 never leave half trees floating. \
                 Doors and fence gates on the way open by themselves and close behind you. \
-                Paths bridge over gaps and pillar out of pits with dirt or cobblestone, so keep a stack of either in the bag. \
+                Paths jump gaps of one or two blocks, bridge wider gaps and pillar out of pits with dirt or cobblestone, so keep a stack of either in the bag. \
                 Do not leave holes around the base: after digging near it, call fill_holes. \
                 Carry torches when you go underground or into dark buildings; you place them by yourself in dark spots. \
                 To fish, use the fish tool with a fishing rod, it finds water and stands on the shore; never cast on dry ground. \
