@@ -916,15 +916,41 @@ final class Actions {
             return false;
         }
 
+        /** Pieces of good food carried (no rotten flesh or spider eyes). */
+        static int goodFood(ServerPlayer p) {
+            int n = 0;
+            for (int i = 0; i < p.getInventory().getContainerSize(); i++) {
+                ItemStack s = p.getInventory().getItem(i);
+                if (BotCompat.nutrition(s) > 0 && !BotCompat.harmfulFood(s)) n += s.getCount();
+            }
+            return n;
+        }
+
+        /** Foods whose only bad effect is a short hunger: rotten flesh and raw chicken. Fine when it has to heal. */
+        static boolean mildBad(ItemStack s) {
+            String id = Inv.id(s.getItem());
+            return id.equals("minecraft:rotten_flesh") || id.equals("minecraft:chicken");
+        }
+
+        /**
+         * Starving, or hurt with too little food to heal (health only comes back with food 18 or more): then rotten flesh
+         * is worth it, like a player eats it in a cave. Poisonous food stays out unless asked for by name.
+         */
+        static boolean mayEatBad(ServerPlayer p) {
+            int f = p.getFoodData().getFoodLevel();
+            return f <= 6 || p.getHealth() <= 12 && f < 18;
+        }
+
         static int bestFood(ServerPlayer p, Predicate<ItemStack> filter, boolean starving) {
             int best = -1;
-            int bestScore = -1;
+            int bestScore = Integer.MIN_VALUE;
             for (int i = 0; i < 36; i++) {
                 ItemStack s = p.getInventory().getItem(i);
                 int n = BotCompat.nutrition(s);
                 if (n <= 0 || (filter != null && !filter.test(s))) continue;
                 boolean bad = BotCompat.harmfulFood(s);
-                if (bad && !starving && filter == null) continue;
+                // The score of bad food is below zero, so the old start value of -1 never let it be picked, not even by name.
+                if (bad && filter == null && !(starving && mildBad(s))) continue;
                 int score = n * 10 - (bad ? 50 : 0) - (Inv.id(s.getItem()).contains("golden") ? 40 : 0);
                 if (score > bestScore) {
                     bestScore = score;
@@ -938,7 +964,7 @@ final class Actions {
         void tick(Bot b, ServerPlayer p) {
             p.zza = 0;
             if (!started) {
-                int slot = bestFood(p, filter, p.getFoodData().getFoodLevel() <= 6);
+                int slot = bestFood(p, filter, mayEatBad(p));
                 if (slot < 0) {
                     fail("I have nothing good to eat");
                     return;
@@ -1501,6 +1527,7 @@ final class Actions {
         private BlockPos table;
         private boolean triedParts;
         private String tableNote = "";
+        private int walkStart;
 
         Craft(net.minecraft.world.item.Item item, int count) {
             super("craft");
@@ -1508,13 +1535,47 @@ final class Actions {
             this.count = count;
         }
 
+        /**
+         * Uses its own crafting table: the one it carries, or one made from planks or a log, placed next to it.
+         * False after failing the action with the reason.
+         */
+        private boolean ownTable(ServerPlayer p, String why) {
+            Predicate<ItemStack> isTable = s -> s.getItem() == Items.CRAFTING_TABLE;
+            boolean made = false;
+            if (Inv.find(p, isTable) < 0) {
+                // Like a player: make a table from planks or a log on the spot.
+                made = BotCompat.craft(p, Items.CRAFTING_TABLE, 1, false).made() > 0
+                        || makeParts(p, Items.CRAFTING_TABLE, false, 2) && BotCompat.craft(p, Items.CRAFTING_TABLE, 1, false).made() > 0;
+                if (!made) {
+                    fail(why + " and I cannot make one (it takes 4 planks, one log is enough)");
+                    return false;
+                }
+            }
+            StringBuilder err = new StringBuilder();
+            BlockPos placed = placeNearby(p, isTable, err);
+            if (placed == null) {
+                fail(why + " and I could not place " + (made ? "the one I made" : "mine") + " (" + err + ")");
+                return false;
+            }
+            tableNote += " Placed a crafting table" + (made ? " I made" : "") + " at " + fmt(placed) + ".";
+            table = placed;
+            phase = 2;
+            return true;
+        }
+
         @Override
         void tick(Bot b, ServerPlayer p) {
             snapshot(p);
             if (phase == 1) {
                 Nav.St st = b.nav.tick(p);
-                if (st == Nav.St.FAILED) {
-                    fail("could not reach the crafting table at " + fmt(table) + " (" + b.nav.error + ")");
+                // A table that takes more than 10 seconds to reach is not worth it: a player puts down their own.
+                boolean slow = ticks - walkStart > 200 && Body.eyeDist(p, table) > 4.5;
+                if (st == Nav.St.FAILED || slow) {
+                    b.nav.stop(p);
+                    String why = st == Nav.St.FAILED ? "Could not reach the crafting table at " + fmt(table) + " (" + b.nav.error + ")"
+                            : "The crafting table at " + fmt(table) + " was too far to walk to";
+                    tableNote = " " + why + ", so I used my own.";
+                    ownTable(p, why);
                     return;
                 }
                 if (st != Nav.St.ARRIVED && Body.eyeDist(p, table) > 4.5) return;
@@ -1543,29 +1604,11 @@ final class Actions {
             }
             table = nearestTable(p, 24);
             if (table == null) {
-                Predicate<ItemStack> isTable = s -> s.getItem() == Items.CRAFTING_TABLE;
-                boolean made = false;
-                if (Inv.find(p, isTable) < 0) {
-                    // Like a player: make a table from planks or a log on the spot.
-                    made = BotCompat.craft(p, Items.CRAFTING_TABLE, 1, false).made() > 0
-                            || makeParts(p, Items.CRAFTING_TABLE, false, 2) && BotCompat.craft(p, Items.CRAFTING_TABLE, 1, false).made() > 0;
-                    if (!made) {
-                        fail(r.message() + ". There is no crafting table within 24 blocks and I cannot make one (it takes 4 planks, one log is enough)");
-                        return;
-                    }
-                }
-                StringBuilder why = new StringBuilder();
-                BlockPos placed = placeNearby(p, isTable, why);
-                if (placed == null) {
-                    fail(r.message() + ". There is no crafting table nearby and I could not place " + (made ? "the one I made" : "mine") + " (" + why + ")");
-                    return;
-                }
-                tableNote = " Placed a crafting table" + (made ? " I made" : "") + " at " + fmt(placed) + ".";
-                table = placed;
-                phase = 2;
+                ownTable(p, r.message() + ". There is no crafting table within 24 blocks");
                 return;
             }
             b.nav.go(PathSearch.reach(new World(p.serverLevel()), table, 4.0), true);
+            walkStart = ticks;
             phase = 1;
         }
     }
@@ -1784,8 +1827,40 @@ final class Actions {
         return !BotManager.isBot(e.getUUID());
     }
 
+    /** Animals a player hunts for meat. */
+    static final Set<String> FOOD_ANIMALS = Set.of("cow", "pig", "sheep", "chicken", "rabbit", "mooshroom");
+
+    /** Words that mean "any animal that gives meat", so the bot takes the chicken next to it instead of looking for a cow. */
+    static boolean foodWord(String q) {
+        String f = q == null ? "" : q.trim().toLowerCase(Locale.ROOT).replace(' ', '_').replace("minecraft:", "");
+        return Set.of("food", "meat", "animal", "animals", "#animals", "#minecraft:animals", "food_animal", "food_animals", "livestock", "any_animal")
+                .contains(f);
+    }
+
+    /** A grown food animal nobody named (named ones are someone's pets). */
+    static boolean foodAnimal(Entity e) {
+        return e instanceof net.minecraft.world.entity.animal.Animal a && a.isAlive() && !a.isBaby() && !a.hasCustomName()
+                && FOOD_ANIMALS.contains(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath());
+    }
+
+    /** Food animals around, "3 chicken (nearest 6 blocks), 1 cow (20 blocks)", or empty. */
+    static String foodAnimalsNear(ServerPlayer p, double radius) {
+        java.util.Map<String, Integer> n = new java.util.TreeMap<>();
+        java.util.Map<String, Double> near = new java.util.HashMap<>();
+        for (Entity e : p.serverLevel().getEntities(p, p.getBoundingBox().inflate(radius), Actions::foodAnimal)) {
+            String k = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath();
+            n.merge(k, 1, Integer::sum);
+            near.merge(k, (double) e.distanceTo(p), Math::min);
+        }
+        List<String> l = new ArrayList<>();
+        n.entrySet().stream().sorted(java.util.Comparator.comparingDouble(e -> near.get(e.getKey())))
+                .forEach(e -> l.add(String.format(Locale.ROOT, "%d %s (%s%.0f blocks)", e.getValue(), e.getKey(), e.getValue() > 1 ? "nearest " : "", near.get(e.getKey()))));
+        return String.join(", ", l);
+    }
+
     static Predicate<Entity> entityFilter(String q) {
         String f = q == null ? "" : q.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+        if (foodWord(f)) return Actions::foodAnimal;
         return e -> {
             if (f.isEmpty() || f.equals("hostile") && e instanceof net.minecraft.world.entity.monster.Enemy) return true;
             String id = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).toString();
@@ -1857,9 +1932,12 @@ final class Actions {
                 }
                 if (best == null) {
                     String unreach = unreachable > 0 ? " (" + unreachable + " I saw were out of reach" + (lastWhy.isEmpty() ? "" : ", " + lastWhy) + ")" : "";
-                    if (kills > 0) ok("killed " + kills + " " + what + ", no more within " + RADIUS + " blocks" + unreach + "." + weaponText(p) + gained(p));
-                    else fail("no " + what + " within " + RADIUS + " blocks of " + here(p) + unreach + ". Next, explore with looking_for " + what
-                            + " to search farther (animals live on grass, monsters come out at night and in caves)");
+                    // Hunting one kind with another food animal right here: say so, a player would take that one.
+                    String other = FOOD_ANIMALS.contains(what.toLowerCase(Locale.ROOT).replace("minecraft:", "")) ? foodAnimalsNear(p, RADIUS) : "";
+                    String alt = other.isEmpty() ? "" : " But there are " + other + " here: attack food takes the nearest of them.";
+                    if (kills > 0) ok("killed " + kills + " " + what + ", no more within " + RADIUS + " blocks" + unreach + "." + alt + weaponText(p) + gained(p));
+                    else fail("no " + what + " within " + RADIUS + " blocks of " + here(p) + unreach + "." + (alt.isEmpty() ? " Next, explore with looking_for " + what
+                            + " to search farther (animals live on grass, monsters come out at night and in caves)" : alt));
                     return;
                 }
                 target = best.getUUID();

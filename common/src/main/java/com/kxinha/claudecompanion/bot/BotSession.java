@@ -403,7 +403,7 @@ final class BotSession {
     private String prompt(boolean chatTurn, String messages, String news) {
         String status;
         try {
-            status = bot.server.submit(bot::statusLine).get(5, TimeUnit.SECONDS);
+            status = bot.server.submit(() -> bot.statusLine() + bot.inventoryLine()).get(5, TimeUnit.SECONDS);
         } catch (Exception e) {
             status = "[status unavailable]";
         }
@@ -428,7 +428,7 @@ final class BotSession {
         if (chatTurn) {
             b.append("Answer the chat. Do what you are asked if it makes sense. Your final text is said in public chat unless you used the chat tool.");
         } else if (r.goalActive && !r.goal.isBlank()) {
-            b.append("Keep working toward your goal. Check what you have, pick the next concrete step and do it. "
+            b.append("Keep working toward your goal. Your status and inventory are above, so pick the next concrete step and do it right away. "
                     + "Update your notes when you finish a milestone. Your final text here is private, use the chat tool to talk.");
         } else {
             b.append("React to the events if needed. Your final text here is private, use the chat tool to talk.");

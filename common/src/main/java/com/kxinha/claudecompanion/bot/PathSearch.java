@@ -14,8 +14,10 @@ import net.minecraft.world.level.block.state.BlockState;
 /**
  * Incremental A* over block positions where the bot's feet can be. Runs a budget of nodes per server tick.
  * Moves: walk, diagonal, step up, drop down, swim, climb ladders, and when allowed dig through natural terrain
- * (sideways, stairs up and down, straight down). With dirt or cobblestone in the bag it also bridges gaps and pillars up
- * one block at a time, like a player crossing a ravine or climbing out of a hole. Gaps of one or two blocks are jumped.
+ * (sideways, stairs up and down, and straight down only as a last resort). Going deep it digs a straight staircase like
+ * a player does, never a shaft it cannot see the bottom of and cannot walk back up. With dirt or cobblestone in the bag
+ * it also bridges gaps and pillars up one block at a time, like a player crossing a ravine or climbing out of a hole.
+ * Gaps of one or two blocks are jumped.
  */
 final class PathSearch {
     static final byte WALK = 0, UP = 1, DOWN = 2, SWIM = 3, CLIMB = 4, DIG_DOWN = 5, BRIDGE = 6, PILLAR = 7, JUMP = 8;
@@ -24,6 +26,11 @@ final class PathSearch {
         boolean reached(int x, int y, int z);
 
         double h(int x, int y, int z);
+
+        /** The spot it heads for, or null when the height is open. Lets a deep target pull the search down. */
+        default double[] target() {
+            return null;
+        }
     }
 
     record Step(int x, int y, int z, byte move) {
@@ -46,6 +53,13 @@ final class PathSearch {
         boolean closed;
         /** Blocks placed on the way here, bridging or pillaring. */
         int used;
+        /** Reached by digging a stair step down, in this direction. */
+        boolean stair;
+        byte sdx, sdz;
+        /** Steps in a row with the head under water, the air it has used up. */
+        byte under;
+        /** Water here, or water will flow in once it is dug. */
+        boolean wet;
 
         N(int x, int y, int z) {
             this.x = x;
@@ -56,6 +70,16 @@ final class PathSearch {
 
     private static final int[][] DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     private static final double WEIGHT = 1.3;
+    /** Digging straight down hides what is under the feet and leaves a shaft nobody can climb back up. */
+    private static final double SHAFT = 14;
+    /** A staircase that keeps one direction, instead of zigzagging into a 2x1 hole. */
+    private static final double STAIR_TURN = 6;
+    /** Expected extra cost per level still to go down, so a deep trip digs down at once instead of searching the surface. */
+    private static final double DESCENT = 7;
+    /** Digging a block that touches water lets the water in. */
+    private static final double WET = 12;
+    /** Cells in a row it may plan with the head under water: a breath lasts 15 seconds and swimming down is slow. */
+    private static final int AIR_STEPS = 8;
 
     private final World w;
     private final ServerPlayer p;
@@ -83,8 +107,9 @@ final class PathSearch {
         this.sprint = com.kxinha.claudecompanion.Config.botSprint && p.getFoodData().getFoodLevel() > 6;
         start = node(from.getX(), from.getY(), from.getZ());
         start.g = 0;
+        start.wet = w.water(start.x, start.y, start.z) || w.water(start.x, start.y + 1, start.z);
         start.h = goal.h(start.x, start.y, start.z);
-        start.f = start.h * WEIGHT;
+        start.f = start.h * WEIGHT + descent(start.x, start.y, start.z);
         best = start;
         open.add(start);
     }
@@ -113,6 +138,12 @@ final class PathSearch {
     }
 
     private Result finish(String why) {
+        if (Boolean.getBoolean("claudecompanion.debugPath")) {
+            int deeper = 0;
+            for (N n : nodes.values()) if (n.y < start.y) deeper++;
+            com.kxinha.claudecompanion.ClaudeCompanion.LOG.info("path {}: start {} {} {} h {} best {} {} {} h {} expanded {} nodes {} deeper {} open {}", why,
+                    start.x, start.y, start.z, start.h, best.x, best.y, best.z, best.h, expanded, nodes.size(), deeper, open.size());
+        }
         if (best != start && best.h < start.h - 2) return build(best, true);
         return new Result(List.of(), false, why);
     }
@@ -121,23 +152,51 @@ final class PathSearch {
         List<Step> out = new ArrayList<>();
         for (N n = end; n != null && n != start; n = n.parent) out.add(new Step(n.x, n.y, n.z, n.move));
         java.util.Collections.reverse(out);
+        if (Boolean.getBoolean("claudecompanion.debugPath")) {
+            StringBuilder b = new StringBuilder();
+            for (Step st : out) b.append(st.x()).append(',').append(st.y()).append(',').append(st.z()).append(':').append(st.move()).append(' ');
+            com.kxinha.claudecompanion.ClaudeCompanion.LOG.info("path built partial {} g {} expanded {}: {}", partial, end.g, expanded, b);
+        }
         return new Result(out, partial, null);
     }
 
-    private void offer(N from, int x, int y, int z, double cost, byte move) {
-        if ((move == BRIDGE || move == PILLAR) && from.used >= blocks) return;
+    /**
+     * Estimated extra cost of the levels still to go down when the target is below. Only with
+     * digging: then the way down is a staircase that costs about ten per level, the straight line distance counts it as
+     * one, and the search would comb the whole surface first. Walking down a cave or a slope still wins, it lowers the
+     * height for less. Climbing raises this, so it never pays to go up first.
+     */
+    private double descent(int x, int y, int z) {
+        if (!dig) return 0;
+        double[] t = goal.target();
+        if (t == null) return 0;
+        double below = y - t[1] - 1;
+        return below > 0 ? DESCENT * below : 0;
+    }
+
+    private N offer(N from, int x, int y, int z, double cost, byte move) {
+        if ((move == BRIDGE || move == PILLAR) && from.used >= blocks) return null;
         N n = node(x, y, z);
-        if (n.closed) return;
+        if (n.closed) return null;
         double g = from.g + cost;
-        if (n.parent != null && g >= n.g) return;
-        if (n == start) return;
+        if (n.parent != null && g >= n.g) return null;
+        if (n == start) return null;
+        // Water follows it into everything it digs open from a wet cell, and digging under water is five times slower
+        boolean dug = dig && (!w.passable(x, y, z) || !w.passable(x, y + 1, z));
+        boolean wet = w.water(x, y, z) || w.water(x, y + 1, z) || dug && (from.wet || wetSide(x, y, z) || wetSide(x, y + 1, z));
+        int under = w.water(x, y + 1, z) || dug && wet ? from.under + (dug ? 4 : 1) : 0;
+        if (under > AIR_STEPS) return null;
         n.g = g;
         n.h = goal.h(x, y, z);
-        n.f = g + n.h * WEIGHT;
+        n.f = g + n.h * WEIGHT + descent(x, y, z);
         n.parent = from;
         n.move = move;
         n.used = from.used + (move == BRIDGE || move == PILLAR ? 1 : 0);
+        n.stair = false;
+        n.under = (byte) under;
+        n.wet = wet;
         open.add(n);
+        return n;
     }
 
     /** Extra cost of getting the body into this cell, digging if needed. Negative when impossible. */
@@ -152,7 +211,12 @@ final class PathSearch {
             c = t > 300 ? -1.0 : 1.0 + t / 4.0;
             digCost.put(s, c);
         }
-        return c;
+        return c + (wetSide(x, y, z) ? WET : 0);
+    }
+
+    /** Water beside or above a block floods the hole once it is dug, and digging under a lake drowns. */
+    private boolean wetSide(int x, int y, int z) {
+        return w.water(x, y + 1, z) || w.water(x + 1, y, z) || w.water(x - 1, y, z) || w.water(x, y, z + 1) || w.water(x, y, z - 1);
     }
 
     private double feetClear(int x, int y, int z) {
@@ -252,20 +316,33 @@ final class PathSearch {
                 }
             }
 
-            // Down: walk off an edge and fall, or dig a step down
-            if (w.passable(nx, y, nz) && w.passable(nx, y + 1, nz) && !w.floor(nx, y - 1, nz)) {
+            // Down: walk off an edge and fall (digging into the edge first when allowed, like breaking into a cave from
+            // the side), or dig a stair step down
+            boolean open = w.passable(nx, y, nz) && w.passable(nx, y + 1, nz);
+            double ea = open ? 0 : clear(nx, y, nz, false), eb = open ? 0 : clear(nx, y + 1, nz, true);
+            if (ea >= 0 && eb >= 0 && !w.floor(nx, y - 1, nz)) {
                 for (int k = 1; k <= 24; k++) {
                     int ty = y - k;
                     if (!w.feetOk(nx, ty, nz)) break;
                     if (w.standable(nx, ty, nz)) {
                         boolean wet = w.water(nx, ty, nz);
-                        if (k <= 3 || wet && w.deepStillWater(nx, ty, nz)) offer(c, nx, ty, nz, 1 + k * 0.5 + danger(nx, ty, nz), wet ? SWIM : DOWN);
+                        if (k <= 3 || open && wet && w.deepStillWater(nx, ty, nz)) {
+                            offer(c, nx, ty, nz, 1 + k * 0.5 + ea + eb + danger(nx, ty, nz), wet ? SWIM : DOWN);
+                        }
                         break;
                     }
                 }
             } else if (dig && w.floor(nx, y - 2, nz)) {
                 double a = clear(nx, y + 1, nz, true), b = clear(nx, y, nz, false), e = feetClear(nx, y - 1, nz);
-                if (a >= 0 && b >= 0 && e >= 0 && (a + b + e) > 0) offer(c, nx, y - 1, nz, 1.5 + a + b + e + danger(nx, y - 1, nz), DOWN);
+                if (a >= 0 && b >= 0 && e >= 0 && (a + b + e) > 0) {
+                    boolean turn = c.stair && (c.sdx != d[0] || c.sdz != d[1]);
+                    N s = offer(c, nx, y - 1, nz, 1.5 + a + b + e + danger(nx, y - 1, nz) + (turn ? STAIR_TURN : 0), DOWN);
+                    if (s != null) {
+                        s.stair = true;
+                        s.sdx = (byte) d[0];
+                        s.sdz = (byte) d[1];
+                    }
+                }
             }
         }
 
@@ -286,10 +363,10 @@ final class PathSearch {
             if (w.water(x, y - 1, z) && w.passable(x, y - 1, z)) offer(c, x, y - 1, z, 1.5 + drown(x, y - 1, z), SWIM);
         }
 
-        // Dig straight down onto solid ground
+        // Dig straight down onto solid ground: only when no staircase fits (tight spots, a block or two)
         if (dig && !inWater && w.diggable(x, y - 1, z, false) && w.floor(x, y - 2, z)) {
             double a = clear(x, y - 1, z, false);
-            if (a > 0) offer(c, x, y - 1, z, 1 + a + danger(x, y - 1, z), DIG_DOWN);
+            if (a > 0) offer(c, x, y - 1, z, 1 + a + danger(x, y - 1, z) + SHAFT, DIG_DOWN);
         }
     }
 
@@ -305,6 +382,25 @@ final class PathSearch {
             @Override public double h(int x, int y, int z) {
                 double dx = x + 0.5 - tx, dy = y - ty, dz = z + 0.5 - tz;
                 return Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) - r);
+            }
+
+            @Override public double[] target() {
+                return new double[]{tx, ty, tz};
+            }
+        };
+    }
+
+    /** At least r blocks from a spot, for running away from something that cannot be fought. */
+    static Goal away(double fx, double fy, double fz, double r) {
+        return new Goal() {
+            @Override public boolean reached(int x, int y, int z) {
+                double dx = x + 0.5 - fx, dy = y - fy, dz = z + 0.5 - fz;
+                return dx * dx + dy * dy + dz * dz >= r * r;
+            }
+
+            @Override public double h(int x, int y, int z) {
+                double dx = x + 0.5 - fx, dy = y - fy, dz = z + 0.5 - fz;
+                return Math.max(0, r - Math.sqrt(dx * dx + dy * dy + dz * dz));
             }
         };
     }
@@ -342,6 +438,10 @@ final class PathSearch {
             @Override public double h(int x, int y, int z) {
                 double dx = x + 0.5 - cx, dy = y + 1.62 - cy, dz = z + 0.5 - cz;
                 return Math.max(0, Math.sqrt(dx * dx + dy * dy + dz * dz) - reach + 0.5);
+            }
+
+            @Override public double[] target() {
+                return new double[]{cx, b.getY(), cz};
             }
         };
     }

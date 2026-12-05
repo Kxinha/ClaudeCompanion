@@ -70,13 +70,15 @@ public final class BotTools {
                 props("x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z"), "x", "y", "z"));
         a.add(tool("attack", "Hunt and kill mobs within 64 blocks. Holds your best weapon (a sword or axe kills several times faster than fists), "
                         + "runs straight at them and jumps for critical hits. Never attacks players or tamed pets.",
-                props("target", "string", "Entity type or name, or hostile for any monster.",
+                props("target", "string", "Entity type or name, hostile for any monster, or food for the nearest cow, pig, sheep, chicken or rabbit "
+                                + "(use food when you hunt to eat, so the chicken next to you counts).",
                         "count", "integer", "How many to kill, default 1."), "target"));
         a.add(tool("explore", "Walk in a direction to see new land, and stop early when you find what you look for. "
                         + "Use it when mine, attack or go_to find nothing nearby. Reports biomes, mobs and ores seen on the way.",
                 props("direction", "string", "north, south, east, west, northeast, northwest, southeast, southwest, or any. Default any.",
                         "distance", "integer", "How far to walk, default 128, max 1500.",
-                        "looking_for", "string", "Optional block or entity to find, for example cow, village, oak_log, iron_ore, #minecraft:logs.")));
+                        "looking_for", "string", "Optional block or entity to find, for example food (any animal that gives meat), cow, village, "
+                                + "oak_log, iron_ore, #minecraft:logs.")));
         a.add(tool("build", "Place many blocks of one kind in a box between two corners, or at a list of spots, layer by layer from the bottom. "
                         + "Good for walls, floors, roofs, pillars and shelters. Skips spots that already have a block.",
                 props("item", "string", "Block item to place, for example cobblestone or oak_planks.",
@@ -426,7 +428,7 @@ public final class BotTools {
             }
             case "attack" -> {
                 String q = str(a, "target", "hostile");
-                return new Actions.Attack(Actions.entityFilter(q), q, clamp(integer(a, "count", 1), 1, 64), null);
+                return new Actions.Attack(Actions.entityFilter(q), Actions.foodWord(q) ? "food animals" : q, clamp(integer(a, "count", 1), 1, 64), null);
             }
             case "explore" -> {
                 return explore(p, a);
@@ -579,7 +581,14 @@ public final class BotTools {
         if (!q.isEmpty()) {
             String e = q.toLowerCase(Locale.ROOT).replace(' ', '_');
             if (e.equals("village") || e.equals("villages")) e = "villager";
-            if (entityType(e)) {
+            if (Actions.foodWord(e)) {
+                entities = Actions::foodAnimal;
+                q = "food animals";
+            } else if (Actions.FOOD_ANIMALS.contains(e.replace("minecraft:", "")) && Actions.Eat.goodFood(p) < 6) {
+                // Low on food and looking for one kind of meat: the chicken on the way is just as good.
+                entities = Actions::foodAnimal;
+                q = e.replace("minecraft:", "") + " or any other food animal (you are low on food)";
+            } else if (entityType(e)) {
                 entities = Actions.entityFilter(e);
             } else {
                 blocks = Inv.blockFilter(q);

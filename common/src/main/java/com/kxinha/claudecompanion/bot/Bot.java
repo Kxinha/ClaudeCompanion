@@ -86,6 +86,21 @@ public final class Bot {
     /** Top of the pillar it waits on until it healed or the crowd is gone. */
     private BlockPos perch;
     private int perchQuiet;
+    private int pillarHeight;
+    /** Ticks the swing has been ready on the pillar, for the jump hit fallback. */
+    private int perchReady;
+    /** Ticks on the pillar with nothing in reach to hit. */
+    private int perchIdle;
+    /** Last tick it swung from the pillar or had nothing in reach. */
+    private int perchSwing;
+    /** Pillar it is taking down again after the fight, top block first, and for how long. */
+    private BlockPos unpillar;
+    private int unpillarHeight;
+    private int unpillarTicks;
+    private Body.Digger unpillarDigger;
+    /** Running from a Warden: a real path away, not a straight line into a cave wall, and never a pillar. */
+    private boolean fleeWarden;
+    private int wardenNavFailed = -1000;
     Vec3 shieldFrom;
     private final List<Object[]> later = new ArrayList<>();
     volatile String lastDeath = "";
@@ -348,7 +363,7 @@ public final class Bot {
         }
 
         if (reflexEat == null && canPause && !inMelee(p) && wantsFood(p)) {
-            if (Actions.Eat.bestFood(p, null, p.getFoodData().getFoodLevel() <= 6) >= 0) {
+            if (Actions.Eat.bestFood(p, null, Actions.Eat.mayEatBad(p)) >= 0) {
                 if (a != null) nav.stop(p);
                 reflexEat = new Actions.Eat(null);
             } else if (System.currentTimeMillis() - lastHungryWarn > 180_000 && p.getFoodData().getFoodLevel() <= 8) {
@@ -533,7 +548,8 @@ public final class Bot {
 
     private boolean wantsFood(ServerPlayer p) {
         int f = p.getFoodData().getFoodLevel();
-        return f <= 14 || f < 20 && p.getHealth() < p.getMaxHealth() * 0.5f;
+        // Health only comes back with food at 18 or more, so a hurt bot tops up early.
+        return f <= 14 || f < 18 && p.getHealth() < p.getMaxHealth() * 0.8f || f < 20 && p.getHealth() < p.getMaxHealth() * 0.5f;
     }
 
     private void watchHealth(ServerPlayer p) {
@@ -581,10 +597,22 @@ public final class Bot {
         ServerPlayer o = owner();
         if (pillarLeft > 0) return pillarTick(p);
         if (perch != null && perchTick(p)) return true;
+        if (unpillar != null && unpillarTick(p)) return true;
         if (fleeTicks > 0 && fleeFrom != null) {
             fleeTicks--;
+            if (fleeWarden && tickCount - wardenNavFailed > 40) {
+                if (wardenRun(p)) {
+                    // Runs the whole path out to a safe distance, not just while it is in sight
+                    if (fleeTicks == 0 && fleeFrom.distanceTo(p.position()) < 28 && nav.state() == Nav.St.WORKING) fleeTicks = 1;
+                    else if (fleeTicks == 0) nav.stop(p);
+                    return true;
+                }
+                wardenNavFailed = tickCount;
+                nav.stop(p);
+            }
             if (!runFrom(p, fleeFrom, o)) {
-                if (meleeCrowd(p, 5) >= 1 && startPillar(p)) {
+                // A pillar is no use against a Warden, its sonic boom reaches up there.
+                if (!fleeWarden && meleeCrowd(p, 5) >= 1 && startPillar(p)) {
                     fleeTicks = 0;
                     session.event("Cornered at " + Actions.fmt(p.blockPosition()) + ": pillared up out of reach to heal.", true);
                     return true;
@@ -625,15 +653,17 @@ public final class Bot {
                 nav.stop(p);
                 fleeFrom = c.position();
                 fleeTicks = 30;
+                fleeWarden = false;
                 fightTarget = null;
                 return true;
             }
         }
         for (Warden w : p.serverLevel().getEntitiesOfClass(Warden.class, p.getBoundingBox().inflate(16), LivingEntity::isAlive)) {
-            // Nobody wins that in melee.
-            nav.stop(p);
+            // Nobody wins that in melee, and its sonic boom goes through walls and pillars: get far away.
+            if (!fleeWarden || fleeFrom == null || fleeFrom.distanceTo(w.position()) > 4) nav.stop(p);
             fleeFrom = w.position();
             fleeTicks = 60;
+            fleeWarden = true;
             fightTarget = null;
             if (System.currentTimeMillis() - lastFleeWarn > 30_000) {
                 lastFleeWarn = System.currentTimeMillis();
@@ -687,16 +717,21 @@ public final class Bot {
         float hp = p.getHealth();
         boolean nearlyDead = hp <= 4 && t.getHealth() > 4;
         boolean weak = hp <= 6 && (Fight.weaponName(p) == null || threats >= 2 || t.getHealth() > 10);
-        int crowd = meleeCrowd(p, 6);
-        if (!(t instanceof Creeper) && (crowd >= 3 && hp <= 12 || (nearlyDead || weak) && crowd >= 2) && startPillar(p)) {
-            session.event(String.format(Locale.ROOT, "Surrounded by %d monsters at %.0f health: pillared up out of their reach to heal, "
-                    + "they cannot hit me up here.", crowd, hp), true);
+        // Spiders climb, a pillar does not help against them.
+        int crowd = meleeCrowd(p, 6, false);
+        // A good player does not trade hits with a horde: two or three blocks up, they crowd under the pillar
+        // and get hit from above where they cannot hit back.
+        boolean horde = crowd >= 4 || crowd >= 3 && hp <= 14 || (nearlyDead || weak) && crowd >= 2;
+        if (!(t instanceof Creeper) && horde && startPillar(p)) {
+            session.event(String.format(Locale.ROOT, "%d monsters at once with health %.0f: pillared %d up out of their reach, "
+                    + "I hit them from up here and heal before I come down.", crowd, hp, pillarHeight), true);
             return true;
         }
         if (fleeRounds < 4 && !(t instanceof Creeper) && (nearlyDead || weak)) {
             fleeRounds++;
             fleeFrom = t.position();
             fleeTicks = 60;
+            fleeWarden = false;
             nav.stop(p);
             if (System.currentTimeMillis() - lastFleeWarn > 30_000) {
                 lastFleeWarn = System.currentTimeMillis();
@@ -736,24 +771,52 @@ public final class Bot {
 
     /** Melee monsters close by that are after it (shooters and creepers do not count). */
     private int meleeCrowd(ServerPlayer p, double r) {
+        return meleeCrowd(p, r, true);
+    }
+
+    private int meleeCrowd(ServerPlayer p, double r, boolean climbers) {
         int n = 0;
         for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(r),
                 m -> m.isAlive() && m instanceof Enemy && m.getTarget() == p)) {
             if (m instanceof Creeper || m instanceof net.minecraft.world.entity.monster.RangedAttackMob) continue;
+            if (!climbers && m instanceof net.minecraft.world.entity.monster.Spider) continue;
             if (m.distanceTo(p) <= r) n++;
         }
         return n;
     }
 
-    /** Starts building a 2 block pillar under itself, the old trick against zombies. False when it cannot. */
+    /**
+     * How high the pillar must be. A zombie reaches a player whose feet are less than about two blocks above its own,
+     * so 2 is enough on flat ground; with a ledge one block up right next to it, a mob standing there would still
+     * reach the top, so it goes 3.
+     */
+    private static int pillarHeightAt(ServerPlayer p) {
+        World w = new World(p.serverLevel());
+        BlockPos b = p.blockPosition();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                for (int dy = 1; dy <= 2; dy++) {
+                    if (w.standable(b.getX() + dx, b.getY() + dy, b.getZ() + dz)) return 3;
+                }
+            }
+        }
+        return 2;
+    }
+
+    /** Starts building a pillar under itself, the old trick against zombies. False when it cannot. */
     private boolean startPillar(ServerPlayer p) {
-        if (perch != null || !p.onGround() || p.isInWater() || p.onClimbable() || Inv.count(p, Inv.JUNK) < 2) return false;
-        if (!p.serverLevel().noCollision(p, p.getBoundingBox().move(0, 2.5, 0))) return false;
+        if (perch != null || !p.onGround() || p.isInWater() || p.onClimbable()) return false;
+        int h = pillarHeightAt(p);
+        if (Inv.count(p, Inv.JUNK) < h) return false;
+        if (!p.serverLevel().noCollision(p, p.getBoundingBox().move(0, h + 0.5, 0))) return false;
         nav.stop(p);
         if (action != null && !action.done()) stopCurrent(p, "surrounded, pillared up to survive");
         pillarBase = p.blockPosition();
-        pillarLeft = 2;
+        pillarHeight = h;
+        pillarLeft = h;
         pillarTicks = 0;
+        unpillar = null;
         fightTarget = null;
         combatTick = tickCount;
         return true;
@@ -764,12 +827,23 @@ public final class Bot {
         p.zza = 0;
         p.xxa = 0;
         p.setSprinting(false);
-        if (++pillarTicks > 80) {
+        if (++pillarTicks > 40 * pillarHeight) {
             pillarLeft = 0;
             return false;
         }
-        int placed = 2 - pillarLeft;
+        int placed = pillarHeight - pillarLeft;
         BlockPos cell = pillarBase.above(placed);
+        // Hits knock it sideways while it builds: steer back over the column, and give up once it is off it.
+        double ox = pillarBase.getX() + 0.5 - p.getX(), oz = pillarBase.getZ() + 0.5 - p.getZ();
+        if (Math.abs(ox) > 0.75 || Math.abs(oz) > 0.75) {
+            pillarLeft = 0;
+            return false;
+        }
+        if (ox * ox + oz * oz > 0.01) {
+            double yaw = Math.toRadians(p.getYRot()), sin = Math.sin(yaw), cos = Math.cos(yaw);
+            p.xxa = (float) Math.max(-1, Math.min(1, (ox * cos + oz * sin) * 5));
+            p.zza = (float) Math.max(-1, Math.min(1, (oz * cos - ox * sin) * 5));
+        }
         if (p.onGround() && p.getY() < cell.getY() + 0.5) p.setJumping(true);
         if (p.getY() >= cell.getY() + 1.0) {
             Body.lookAt(p, Vec3.atCenterOf(cell));
@@ -777,13 +851,24 @@ public final class Bot {
             if (Body.place(p, cell) == null) pillarLeft--;
         }
         if (pillarLeft == 0) {
-            perch = pillarBase.above(2);
+            perch = pillarBase.above(pillarHeight);
             perchQuiet = 0;
+            perchReady = 0;
+            perchIdle = 0;
+            perchSwing = tickCount;
         }
         return true;
     }
 
-    /** On the pillar: hit what comes in reach, let the eating reflex heal, come down when it is safe. */
+    /** It heals while it waits: food 18 or more, or food to eat (rotten flesh counts when hurt). */
+    private static boolean canHeal(ServerPlayer p) {
+        return p.getFoodData().getFoodLevel() >= 18 || Actions.Eat.bestFood(p, null, Actions.Eat.mayEatBad(p)) >= 0;
+    }
+
+    /**
+     * On the pillar: jump hits on whatever crowds below (they cannot hit back), let the eating reflex heal, and come
+     * down once they are gone and it healed, or when healing is not possible. Then it takes the pillar down again.
+     */
     private boolean perchTick(ServerPlayer p) {
         if (p.blockPosition().distManhattan(perch) > 1 || p.getY() < perch.getY() - 0.5) {
             perch = null;
@@ -792,10 +877,22 @@ public final class Bot {
         combatTick = tickCount;
         p.zza = 0;
         p.xxa = 0;
+        p.setSprinting(false);
         int crowd = meleeCrowd(p, 8);
         perchQuiet = crowd == 0 ? perchQuiet + 1 : 0;
-        if (perchQuiet > 60 || p.getHealth() >= 18 && crowd <= 1) {
-            session.event("Coming down from the pillar at " + Actions.fmt(perch) + ", health " + Math.round(p.getHealth()) + "/20.", false);
+        float hp = p.getHealth();
+        boolean healed = hp >= 16 || !canHeal(p);
+        // A last one it can reach from up here dies up here too; only one that stays out of reach brings it down.
+        // Ten seconds with a mob in reach and not one swing: something is off, fight it out on the ground.
+        boolean stuck = tickCount - perchSwing > 200 && healed;
+        if (perchQuiet > 60 && (healed || perchQuiet > 1200) || hp >= 18 && crowd <= 1 && perchIdle > 60 || stuck) {
+            session.event("Coming down from the pillar at " + Actions.fmt(perch) + ", health " + Math.round(hp) + "/20.", false);
+            if (crowd == 0) {
+                unpillar = pillarBase;
+                unpillarHeight = pillarHeight;
+                unpillarTicks = 0;
+                unpillarDigger = null;
+            }
             perch = null;
             return false;
         }
@@ -804,17 +901,80 @@ public final class Bot {
             perch = null;
             return false;
         }
-        for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(4), m -> m.isAlive() && m instanceof Enemy)) {
-            if (Fight.reach(p, m) <= Fight.REACH && p.hasLineOfSight(m)) {
-                Fight.holdWeapon(p);
-                Body.lookAt(p, m);
-                if (p.getAttackStrengthScale(0.5f) >= 0.95f) {
-                    p.attack(m);
-                    p.swing(net.minecraft.world.InteractionHand.MAIN_HAND, true);
-                }
-                break;
-            }
+        LivingEntity best = null;
+        for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(5), m -> m.isAlive() && m instanceof Enemy)) {
+            if (Fight.reach(p, m) > Fight.REACH + 0.6 || !p.hasLineOfSight(m) || m instanceof Creeper && !Fight.meleeCreeper(p)) continue;
+            // The weakest first: one dead mob is one less hitting the pillar crowd.
+            if (best == null || m.getHealth() < best.getHealth()) best = m;
         }
+        if (best == null) {
+            perchReady = 0;
+            perchIdle++;
+            perchSwing = tickCount;
+            return true;
+        }
+        perchIdle = 0;
+        Fight.holdWeapon(p);
+        Body.lookAt(p, best);
+        float strength = p.getAttackStrengthScale(0.5f);
+        if (strength >= 0.95f) perchReady++;
+        boolean inReach = Fight.reach(p, best) <= Fight.REACH;
+        boolean falling = !p.onGround() && p.fallDistance > 0;
+        boolean jumps = Fight.headroom(p) && perchReady <= 12;
+        if (inReach && (falling && strength >= 0.9f || p.onGround() && strength >= 0.95f && !jumps)) {
+            if (Fight.blocking(p)) p.stopUsingItem();
+            p.attack(best);
+            p.swing(net.minecraft.world.InteractionHand.MAIN_HAND, true);
+            perchReady = 0;
+            perchSwing = tickCount;
+        } else if (jumps && p.onGround() && strength >= 0.7f) {
+            // Straight up and down on the pillar: the hit lands while falling, a critical one.
+            p.setJumping(true);
+        }
+        return true;
+    }
+
+    /** Digs its own pillar away from the top, like a player tidying up, and gets the blocks back. */
+    private boolean unpillarTick(ServerPlayer p) {
+        BlockPos base = unpillar;
+        if (++unpillarTicks > 40 * unpillarHeight || meleeCrowd(p, 6) > 0 || p.isInWater()) {
+            unpillar = null;
+            return false;
+        }
+        combatTick = tickCount;
+        p.zza = 0;
+        p.xxa = 0;
+        if (!p.onGround()) return true;
+        BlockPos feet = BlockPos.containing(p.getX(), p.getY() + 0.05, p.getZ());
+        if (feet.getX() != base.getX() || feet.getZ() != base.getZ() || feet.getY() <= base.getY() || feet.getY() > base.getY() + unpillarHeight) {
+            unpillar = null;
+            return false;
+        }
+        BlockPos under = feet.below();
+        if (unpillarDigger == null) {
+            net.minecraft.world.level.block.state.BlockState st = p.serverLevel().getBlockState(under);
+            if (!Inv.JUNK.test(new ItemStack(st.getBlock().asItem()))) {
+                unpillar = null;
+                return false;
+            }
+            unpillarDigger = new Body.Digger(under);
+        }
+        int r = unpillarDigger.tick(p, new StringBuilder());
+        if (r != 0) unpillarDigger = null;
+        if (r < 0) unpillar = null;
+        return unpillar != null;
+    }
+
+    /** Runs a real path away from the Warden, at least 28 blocks. False when no way is found. */
+    private boolean wardenRun(ServerPlayer p) {
+        combatTick = tickCount;
+        if (nav.state() != Nav.St.WORKING) {
+            if (fleeFrom.distanceTo(p.position()) >= 28) return true;
+            nav.go(PathSearch.away(fleeFrom.x, fleeFrom.y, fleeFrom.z, 30), false);
+        }
+        Nav.St st = nav.tick(p);
+        if (st == Nav.St.FAILED) return false;
+        p.setSprinting(p.getFoodData().getFoodLevel() > 6 && !p.isInWater());
         return true;
     }
 
@@ -1102,23 +1262,6 @@ public final class Bot {
 
     private static final Set<String> RAW_FOOD = Set.of("beef", "porkchop", "chicken", "mutton", "rabbit", "cod", "salmon", "potato");
 
-    /** Food animals around, for the no food hint. */
-    private String foodAnimals(ServerPlayer p) {
-        java.util.Map<String, Integer> n = new java.util.TreeMap<>();
-        java.util.Map<String, Double> near = new java.util.HashMap<>();
-        for (net.minecraft.world.entity.animal.Animal a : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.animal.Animal.class,
-                p.getBoundingBox().inflate(32), a -> a.isAlive() && !a.isBaby())) {
-            String k = net.minecraft.world.entity.EntityType.getKey(a.getType()).getPath();
-            if (!Set.of("cow", "pig", "sheep", "chicken", "rabbit", "mooshroom", "goat").contains(k)) continue;
-            n.merge(k, 1, Integer::sum);
-            near.merge(k, (double) a.distanceTo(p), Math::min);
-        }
-        if (n.isEmpty()) return "";
-        List<String> l = new ArrayList<>();
-        n.forEach((k, v) -> l.add(String.format(Locale.ROOT, "%d %s (%.0f blocks)", v, k, near.get(k))));
-        return ", nearby there are " + String.join(", ", l);
-    }
-
     /** The nearest remembered places for the status line. */
     private String places(ServerPlayer p) {
         String dim = p.serverLevel().dimension().location().toString();
@@ -1159,13 +1302,47 @@ public final class Bot {
                 p.experienceLevel, held.isEmpty() ? "nothing" : held.getCount() + " " + Inv.id(held.getItem()).replace("minecraft:", ""),
                 weapon == null ? "NO WEAPON (fists are very slow, craft a sword soon)" : "best weapon " + weapon,
                 ranged(p),
-                Inv.freeSlots(p), a != null && !a.done() ? "doing " + a.describe()
+                Inv.freeSlots(p), perch != null || pillarLeft > 0 ? "on a pillar out of the monsters' reach, hitting them from above and healing "
+                        + "(you come down and take the pillar away by yourself, your action waits until then)"
+                        : unpillar != null ? "taking down the pillar you fought from"
+                        : fleeWarden && fleeTicks > 0 ? "running away from a Warden"
+                        : a != null && !a.done() ? "doing " + a.describe()
                         : rec.guard && followsWhenIdle() ? "guarding " + rec.ownerName + " (bodyguard mode, you fight monsters near them by yourself)"
                         : followsWhenIdle() ? "following " + rec.ownerName + " because you have nothing else to do"
                         : rec.follow && rec.goalActive && !rec.goal.isBlank() ? "idle, staying here while you work on your goal (call follow to go with " + rec.ownerName + ")"
                         : rec.follow ? "idle, staying here for now, you walk back to " + rec.ownerName + " a few seconds after your turn ends"
                         : "idle, staying put",
                 hostiles(p), ownerText, time % 24000, (time % 24000) < 12500 ? "day" : "night", time / 24000) + places(p) + ores(p) + hints(p);
+    }
+
+    /**
+     * What it carries, short, for the start of every turn: stacks merged by item, tools with their durability, worn armor.
+     * Saves the status and get_inventory calls every turn used to begin with.
+     */
+    String inventoryLine() {
+        ServerPlayer p = player();
+        if (p == null) return "";
+        java.util.Map<String, Integer> n = new java.util.LinkedHashMap<>();
+        List<String> tools = new ArrayList<>();
+        var inv = p.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = inv.getItem(i);
+            if (s.isEmpty()) continue;
+            String id = Inv.id(s.getItem()).replace("minecraft:", "");
+            if (s.isDamageableItem() && s.getMaxDamage() > 0) tools.add(id + " " + (s.getMaxDamage() - s.getDamageValue()) + "/" + s.getMaxDamage());
+            else n.merge(id, s.getCount(), Integer::sum);
+        }
+        List<String> worn = new ArrayList<>();
+        for (ItemStack s : p.getArmorSlots()) if (!s.isEmpty()) worn.add(Inv.id(s.getItem()).replace("minecraft:", ""));
+        ItemStack off = p.getOffhandItem();
+        StringBuilder b = new StringBuilder("\n[Inventory: ");
+        if (n.isEmpty() && tools.isEmpty()) b.append("empty");
+        int k = 0;
+        for (var e : n.entrySet()) b.append(k++ > 0 ? ", " : "").append(e.getValue()).append(' ').append(e.getKey());
+        for (String t : tools) b.append(k++ > 0 ? ", " : "").append(t);
+        b.append(". Wearing ").append(worn.isEmpty() ? "no armor" : String.join(", ", worn));
+        if (!off.isEmpty()) b.append(", off hand ").append(Inv.id(off.getItem()).replace("minecraft:", ""));
+        return b.append(".]").toString();
     }
 
     /** Problems worth acting on before they kill it, so the model plans around them instead of finding out the hard way. */
@@ -1230,15 +1407,26 @@ public final class Bot {
                 worn = Inv.id(s.getItem()).replace("minecraft:", "");
             }
         }
-        if (food == 0) h.add("no food at all: hunt (attack cow, pig, sheep or chicken), fish, or farm (the farm tool, with a hoe and seeds) before you get hungry" + foodAnimals(p));
-        else if (p.getFoodData().getFoodLevel() <= 6) h.add("food " + p.getFoodData().getFoodLevel() + ", you cannot sprint and do not heal, eat now");
+        String animals = food < 6 ? Actions.foodAnimalsNear(p, 32) : "";
+        if (food == 0) {
+            h.add("no food at all: hunt (attack with target food takes the nearest cow, pig, sheep, chicken or rabbit), fish, or farm "
+                    + "(the farm tool, with a hoe and seeds) before you get hungry" + (animals.isEmpty() ? "" : "; right here there are " + animals));
+        } else if (!animals.isEmpty()) {
+            h.add("only " + food + " food left and there are " + animals + " right here: attack food now instead of looking far away");
+        }
+        if (food > 0 && p.getFoodData().getFoodLevel() <= 6) h.add("food " + p.getFoodData().getFoodLevel() + ", you cannot sprint and do not heal, eat now");
         if (raw > 0 && raw * 2 >= food) {
             // Mostly raw meat: cooked food fills twice as much and raw chicken can poison.
             BotManager.Place f = nearestPlace(p, "smoker", "furnace");
             h.add("most of your food is raw (" + raw + "), cook it with smelt: it fills about twice as much"
                     + (f != null ? ", " + at(f, p) : cobble >= 8 ? ", you can craft a furnace from 8 cobblestone" : ""));
         }
-        if (p.getHealth() <= 8) h.add("health low, avoid fights until you healed (eat until food is full, then wait)");
+        if (p.getHealth() <= 8) h.add("health low, avoid fights until you healed (health only comes back with food 18 or more: eat, "
+                + "rotten flesh too when there is nothing else, then wait a little)");
+        if (biome(p).contains("deep_dark")) {
+            h.add("this is the deep dark: sculk shriekers call a Warden after a few noises (sculk sensors, fights, mining), "
+                    + "and it kills even in iron armor through walls. Leave quietly and mine somewhere else");
+        }
         if (p.getArmorValue() == 0) h.add("no armor");
         if (!pick) h.add(cobble >= 3 ? "no pickaxe (you have cobblestone for a stone one)" : "no pickaxe");
         if (worn != null) h.add("your " + worn + " is about to break, make a new one");
