@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tiny offline-mode Minecraft client for testing. Usage: mcclient.py host port name proto packets.json|- cmdfile
-Lines appended to cmdfile are sent: '/cmd' as a command, anything else as chat.
+Lines appended to cmdfile are sent: '/cmd' as a command, '!sneak' taps the sneak key (needs packets.json),
+anything else as chat.
 Prints readable text from chat packets."""
 import json, socket, struct, sys, threading, time, uuid, zlib, hashlib, os, re
 
@@ -123,6 +124,13 @@ def commander():
         if not line or state != 'play':
             continue
         ts = struct.pack('>q', int(time.time() * 1000)) + struct.pack('>q', 0)
+        if line == '!sneak':
+            # player_command: entity id, action 0 press shift, 1 release, jump boost 0
+            send(pid('play', 'serverbound', 'player_command'), varint(eid) + varint(0) + varint(0))
+            time.sleep(0.3)
+            send(pid('play', 'serverbound', 'player_command'), varint(eid) + varint(1) + varint(0))
+            log('SENT', line)
+            continue
         if line.startswith('/'):
             cmd = line[1:]
             if proto >= 766:
@@ -133,6 +141,7 @@ def commander():
             send(pid('play', 'serverbound', 'chat'), string(line) + ts + b'\x00' + varint(0) + b'\x00\x00\x00')
         log('SENT', line)
 
+eid = 0
 threading.Thread(target=commander, daemon=True).start()
 
 while True:
@@ -196,6 +205,13 @@ while True:
                 i -= 1
             tid, _ = rvarint(data, i)
             send(pid('play', 'serverbound', 'accept_teleportation'), varint(tid))
+        elif n == 'login':
+            eid = struct.unpack('>i', data[:4])[0]
+        elif n == 'set_camera':
+            cam, _ = rvarint(data, 0)
+            log('CAMERA', 'self' if cam == eid else cam)
+        elif n == 'game_event' and data[0] == 3:
+            log('GAME MODE', {0: 'survival', 1: 'creative', 2: 'adventure', 3: 'spectator'}.get(int(struct.unpack('>f', data[1:5])[0]), '?'))
         elif n in ('system_chat', 'player_chat', 'disguised_chat'):
             log('CHAT', texts(data))
         elif n == 'disconnect':

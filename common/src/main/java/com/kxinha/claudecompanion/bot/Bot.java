@@ -132,7 +132,13 @@ public final class Bot {
         return server.getPlayerList().getPlayer(rec.owner);
     }
 
-    boolean idle() {
+    /** The current action in a few words, empty when idle. */
+    String doing() {
+        Action a = action;
+        return a != null && !a.done() ? a.describe() : "";
+    }
+
+        boolean idle() {
         Action a = action;
         return a == null || a.done();
     }
@@ -1300,7 +1306,9 @@ public final class Bot {
         Action a = action;
         ServerPlayer o = owner();
         String ownerText;
+        Watch.Saved watching = o == null ? null : manager.watch.of(o.getUUID());
         if (o == null) ownerText = rec.ownerName + " is offline";
+        else if (watching != null && watching.bot.equals(rec.uuid)) ownerText = rec.ownerName + " is watching you play through your eyes (spectator camera), so following them makes no sense right now";
         else if (o.level() != p.level()) ownerText = rec.ownerName + " is in " + o.serverLevel().dimension().location() + " at " + Actions.fmt(o.blockPosition());
         else ownerText = String.format(Locale.ROOT, "%s is %.0f blocks away at %s", rec.ownerName, p.distanceTo(o), Actions.fmt(o.blockPosition()));
         long time = p.serverLevel().getDayTime();
