@@ -99,7 +99,7 @@ final class Study {
     }
 
     /** An id from an id or an English name. Starts with ? when it is an answer instead. */
-    private static String resolve(String key) {
+    static String resolve(String key) {
         if (key.contains(":")) return key.toLowerCase();
         String k = key.toLowerCase();
         List<String> near = new ArrayList<>();

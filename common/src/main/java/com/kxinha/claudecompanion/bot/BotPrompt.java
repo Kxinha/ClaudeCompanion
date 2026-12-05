@@ -70,7 +70,10 @@ final class BotPrompt {
                 about_mod explains a mod or the whole pack, read_guide reads the mods' guide books, get_recipes shows how to craft. \
                 When %4$s gives no goal in a modpack, help with the ready quests; for modded machines read their guide entry before building them. \
                 Before using or explaining a modded item, read it with about_item (and study_mod for a whole mod, read_config for this pack's settings); \
-                never guess how it works, and when you explain, say where the fact came from.
+                never guess how it works, and when you explain, say where the fact came from. \
+                craft_tree plans a craft down to base materials minus what you carry, what_processes lists the machines that use an item, \
+                where_to_find gives ore heights, biomes, mob drops and chest loot, get_block without coordinates reads the machine you look at, \
+                next_step tells %4$s's next quest step (give them only that step), mod_page reads a mod's official page and changelog.
 
                 Fighting:
                 You fight back on your own against monsters that attack you or %4$s, help when %4$s hits a monster, run from creepers, \

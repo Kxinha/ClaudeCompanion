@@ -159,7 +159,8 @@ final class Heracles {
             default -> type;
         };
         String title = o.has("title") ? comp(o.get("title")) : "";
-        return new Quests.Task(id, type, title.isEmpty() ? text : title + ": " + text, title.isEmpty() ? text : title, Math.max(1, n));
+        return new Quests.Task(id, type, title.isEmpty() ? text : title + ": " + text, title.isEmpty() ? text : title, Math.max(1, n),
+                type.equals("item") && !s(o, "item").startsWith("#") ? s(o, "item") : "");
     }
 
     private static String reward(JsonObject o) {

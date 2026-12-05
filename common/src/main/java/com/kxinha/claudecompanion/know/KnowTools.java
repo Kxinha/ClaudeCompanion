@@ -36,18 +36,20 @@ import net.minecraft.world.level.storage.LevelResource;
 public final class KnowTools {
     private KnowTools() {}
 
-    public static final Set<String> NAMES = Set.of("get_quests", "about_mod", "read_guide", "about_item", "read_config", "study_mod");
+    public static final Set<String> NAMES = Set.of("get_quests", "about_mod", "read_guide", "about_item", "read_config", "study_mod",
+            "craft_tree", "what_processes", "where_to_find", "next_step", "mod_page");
 
     /** Recipes that make (or use) an item, filled in by the version specific GameTools. */
     public static volatile java.util.function.BiFunction<String, Boolean, String> recipes = (i, u) -> "Recipes not available.";
 
     /** Indexes mods, names and guide books in the background at server start, so the first question is quick. */
-    public static void warm() {
+    public static void warm(MinecraftServer server) {
         Thread t = new Thread(() -> {
             try {
                 Pack.mods();
                 Guides.all();
                 Quests.book();
+                World.index(server);
             } catch (Throwable e) {
                 ClaudeCompanion.LOG.warn("Could not index the pack: {}", e.toString());
             }
@@ -104,6 +106,44 @@ public final class KnowTools {
                     p.add("mod", prop("string", "Mod id, name or one of its item ids."));
                     p.add("refresh", prop("boolean", "Build it again instead of using the cached study."));
                 })));
+        a.add(tool("craft_tree",
+                "Plans how to make an item all the way down to base materials, using the pack's real recipes (machine recipes too) and "
+                        + "counting what " + (bot ? "you carry" : "the player carries") + " and what is in chests within 6 blocks. Shows the tree, the base "
+                        + "materials still missing, the stations and machines needed and the steps in order. Picks the cheapest route.",
+                props(p -> {
+                    p.add("item", prop("string", "Item id or English name."));
+                    p.add("count", prop("integer", "How many to make. Default 1."));
+                    p.add("player", prop("string", "Whose inventory to count, default " + (bot ? "yours" : "the player's") + "."));
+                })));
+        a.add(tool("what_processes",
+                "Every machine and station that uses an item (crushers, presses, infusers, furnaces...) with what each makes from it, "
+                        + "and every way to make it, grouped by machine. Use it for questions like what can I do with this or where does this ore go.",
+                props(p -> {
+                    p.add("item", prop("string", "Item id or English name."));
+                    p.add("limit", prop("integer", "Recipes shown per machine. Default 6, max 40."));
+                })));
+        a.add(tool("where_to_find",
+                "Where an item or block comes from in this world: the ore or plant features that generate it with their height range, "
+                        + "count per chunk and biomes per dimension (read from the live world generation, so the pack's configs count), the blocks "
+                        + "that drop it, mob drops, structure chest loot, fishing and archaeology loot, and loot modifiers.",
+                props(p -> p.add("item", prop("string", "Item or block id, or its English name.")))));
+        a.add(tool("next_step",
+                "The single next thing " + me + " should do. Without arguments: picks the quest to focus on (the chapter they are furthest "
+                        + "into), finds its first open task and, for item tasks, walks the crafting tree against the inventory to the first "
+                        + "action (gather this or craft that). With goal: the next step toward that item. Give only this step to the player.",
+                props(p -> {
+                    p.add("goal", prop("string", "Optional item to work toward instead of the quests."));
+                    p.add("quest", prop("string", "Optional quest title or id to focus on."));
+                    p.add("player", prop("string", "Whose quests and inventory, default " + me + "."));
+                })));
+        a.add(tool("mod_page",
+                "The official Modrinth page of an installed mod, matched by the hash of its jar so it is the exact version: its description, "
+                        + "wiki and source links, the changelog of the installed version and whether a newer one exists. Only the file hash is sent. "
+                        + "Mods only on CurseForge are not found.",
+                props(p -> {
+                    p.add("mod", prop("string", "Mod id, name or one of its item ids."));
+                    p.add("full", prop("boolean", "Whole description and longer changelog. Default false."));
+                })));
         a.add(tool("read_guide",
                 "Search and read the in game guide books (Patchouli books, AE2 and other markdown guides) that mods and the pack ship. "
                         + "search lists matching entries, entry reads one entry in full. Use it to learn how a machine or mechanic works.",
@@ -123,6 +163,13 @@ public final class KnowTools {
             case "about_item" -> Study.item(args);
             case "read_config" -> Study.config(server, args);
             case "study_mod" -> Study.mod(args);
+            case "craft_tree" -> Craft.tree(server, requester, need(args, "item"), clamp(i(args, "count", 1), 1, 100000), s(args, "player"));
+            case "what_processes" -> Craft.processes(server, need(args, "item"), clamp(i(args, "limit", 6), 1, 40));
+            case "where_to_find" -> World.find(server, need(args, "item"));
+            case "next_step" -> Craft.next(server, requester, bot, s(args, "player"), s(args, "goal"), s(args, "quest"));
+            case "mod_page" -> (bot ? com.kxinha.claudecompanion.Config.botAllowWeb : com.kxinha.claudecompanion.Config.allowWeb)
+                    ? ModPage.page(need(args, "mod"), args.has("full") && args.get("full").getAsBoolean())
+                    : "Web access is turned off in the config (" + (bot ? "botAllowWeb" : "allowWeb") + "), so the mod page cannot be fetched.";
             default -> throw new IllegalArgumentException("Unknown tool " + name);
         };
     }
@@ -313,6 +360,10 @@ public final class KnowTools {
         for (Quests.Chapter c : b.chapters) if (Pack.lower(c.title).equals(k) || Pack.lower(c.file).equals(k) || c.id.equalsIgnoreCase(k)) return c;
         for (Quests.Chapter c : b.chapters) if (Pack.lower(c.title).contains(k) || Pack.lower(c.file).contains(k)) return c;
         return null;
+    }
+
+    static Quests.Progress progressFor(MinecraftServer server, UUID requester, boolean bot, String who) throws Exception {
+        return progress(server, requester, bot, who);
     }
 
     /** Whose progress: the named player, else the bot's owner or the asking player. Live when possible. */
@@ -573,6 +624,12 @@ public final class KnowTools {
     }
 
     // Helpers
+
+    private static String need(JsonObject o, String k) {
+        String v = s(o, k).strip();
+        if (v.isEmpty()) throw new IllegalArgumentException(k + " is required");
+        return v;
+    }
 
     private static String s(JsonObject o, String k) {
         return o.has(k) && o.get(k).isJsonPrimitive() ? o.get(k).getAsString() : "";

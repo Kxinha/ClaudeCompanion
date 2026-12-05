@@ -69,7 +69,12 @@ public final class GameTools {
                 return "Recipes not available: " + e;
             }
         };
-        com.kxinha.claudecompanion.know.KnowTools.warm();
+        com.kxinha.claudecompanion.know.Craft.recipeList = () -> {
+            List<Map.Entry<String, Recipe<?>>> l = new ArrayList<>();
+            for (RecipeHolder<?> h : server.getRecipeManager().getRecipes()) l.add(Map.entry(h.id().toString(), h.value()));
+            return l;
+        };
+        com.kxinha.claudecompanion.know.KnowTools.warm(server);
     }
 
     private record Ctx(ServerPlayer player, ServerLevel level, Vec3 pos) {}
@@ -112,13 +117,14 @@ public final class GameTools {
                     p.add("limit", prop("integer", "Max entries. Default 40, max 200."));
                 })));
         a.add(tool("get_block",
-                "Inspect one block: id, block state properties and block entity data (chest contents, spawner type, sign text, machine data).",
+                "Inspect one block: id, name, block state, what is inside it, machine values (energy, progress, fluids, mode, errors) and the "
+                        + "full block entity data. Leave out x, y and z to inspect the block " + (bot ? "you are" : "the player is") + " looking at.",
                 props(p -> {
                     p.add("x", prop("integer", "X"));
                     p.add("y", prop("integer", "Y"));
                     p.add("z", prop("integer", "Z"));
                     p.add("dimension", prop("string", "Optional dimension id, default the player's dimension."));
-                }), "x", "y", "z"));
+                })));
         a.add(tool("search_registry",
                 "Find exact ids (vanilla and modded) by substring of id or display name. Use before give/summon/setblock so ids are right.",
                 props(p -> {
@@ -438,17 +444,34 @@ public final class GameTools {
             lvl = dl == null ? null : server.getLevel(ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, dl));
             if (lvl == null) throw new IllegalArgumentException("Unknown dimension " + dim);
         }
-        BlockPos pos = new BlockPos(integer(args, "x", 0), integer(args, "y", 0), integer(args, "z", 0));
+        BlockPos pos;
+        boolean looked = !args.has("x") && !args.has("y") && !args.has("z");
+        if (looked) {
+            ServerPlayer p = need(c);
+            HitResult hit = p.pick(20.0, 1.0f, false);
+            if (!(hit instanceof BlockHitResult bh) || hit.getType() != HitResult.Type.BLOCK) {
+                return new com.google.gson.JsonPrimitive("Not looking at a block within 20 blocks. Give x, y and z.");
+            }
+            pos = bh.getBlockPos();
+            lvl = p.serverLevel();
+        } else {
+            pos = new BlockPos(integer(args, "x", 0), integer(args, "y", 0), integer(args, "z", 0));
+        }
         if (!lvl.isLoaded(pos)) return new com.google.gson.JsonPrimitive("That block is in an unloaded chunk.");
         BlockState st = lvl.getBlockState(pos);
         JsonObject o = new JsonObject();
-        o.addProperty("state", st.toString());
+        if (looked) o.addProperty("looking_at", pos.getX() + " " + pos.getY() + " " + pos.getZ());
         o.addProperty("id", BuiltInRegistries.BLOCK.getKey(st.getBlock()).toString());
+        o.addProperty("state", st.toString());
         BlockEntity be = lvl.getBlockEntity(pos);
         if (be != null) {
-            String nbt = be.saveWithoutMetadata(lvl.registryAccess()).toString();
+            net.minecraft.nbt.CompoundTag tag = be.saveWithoutMetadata(lvl.registryAccess());
+            com.kxinha.claudecompanion.know.Look.add(o, be, tag);
+            String nbt = tag.toString();
             if (nbt.length() > 12000) nbt = nbt.substring(0, 12000) + "...";
             o.addProperty("block_entity", nbt);
+        } else {
+            o.addProperty("name", st.getBlock().getName().getString());
         }
         return o;
     }
@@ -539,7 +562,7 @@ public final class GameTools {
         JsonObject o = new JsonObject();
         o.addProperty("matches", total);
         o.add("recipes", arr);
-        if (total == 0) o.addProperty("note", "No standard recipe found. Some mods use custom machines or JEI only data; try the web.");
+        if (total == 0) o.addProperty("note", "No standard recipe found. what_processes and craft_tree also read machine recipes from their own fields; some mods keep recipes in code or JEI only.");
         return o;
     }
 
