@@ -36,7 +36,10 @@ import net.minecraft.world.level.storage.LevelResource;
 public final class KnowTools {
     private KnowTools() {}
 
-    public static final Set<String> NAMES = Set.of("get_quests", "about_mod", "read_guide");
+    public static final Set<String> NAMES = Set.of("get_quests", "about_mod", "read_guide", "about_item", "read_config", "study_mod");
+
+    /** Recipes that make (or use) an item, filled in by the version specific GameTools. */
+    public static volatile java.util.function.BiFunction<String, Boolean, String> recipes = (i, u) -> "Recipes not available.";
 
     /** Indexes mods, names and guide books in the background at server start, so the first question is quick. */
     public static void warm() {
@@ -78,6 +81,29 @@ public final class KnowTools {
                     p.add("mod", prop("string", "Mod id, name, or an item id like create:cogwheel. Leave out for the pack overview."));
                     p.add("items", prop("integer", "How many example item names. Default 40, max 400."));
                 })));
+        a.add(tool("about_item",
+                "Everything the pack's own files say about one item or block, each part labeled with its source: the mod's tooltips and "
+                        + "descriptions, Create Ponder scenes, JEI info, guide book entries about it, its tags, recipes that make and use it, quests "
+                        + "that ask for it and KubeJS lines that change it. Use it before explaining what something does.",
+                props(p -> {
+                    p.add("item", prop("string", "Item or block id like create:mechanical_press, or its English name."));
+                })));
+        a.add(tool("read_config",
+                "Config files of a mod as set in this pack (energy use, ore generation, limits, features turned off). Without file: lists the "
+                        + "mod's config files. With file: reads it with its comments. With search: only the matching settings and their comments.",
+                props(p -> {
+                    p.add("mod", prop("string", "Mod id, for example mekanism."));
+                    p.add("file", prop("string", "File path exactly as listed, to read it."));
+                    p.add("search", prop("string", "Word to look for in the settings, for example energy or ore."));
+                })));
+        a.add(tool("study_mod",
+                "A full study of one mod from its own files: its description and size, what it says about each of its items (tooltips, "
+                        + "descriptions), its Ponder scenes and JEI info, its guide book contents, its config files and the quests about it. "
+                        + "Long; read it once, then answer and save the key facts to memory. Cached per mod version.",
+                props(p -> {
+                    p.add("mod", prop("string", "Mod id, name or one of its item ids."));
+                    p.add("refresh", prop("boolean", "Build it again instead of using the cached study."));
+                })));
         a.add(tool("read_guide",
                 "Search and read the in game guide books (Patchouli books, AE2 and other markdown guides) that mods and the pack ship. "
                         + "search lists matching entries, entry reads one entry in full. Use it to learn how a machine or mechanic works.",
@@ -94,6 +120,9 @@ public final class KnowTools {
             case "get_quests" -> quests(server, requester, bot, args);
             case "about_mod" -> args.has("mod") && !s(args, "mod").isBlank() ? aboutMod(args) : aboutPack();
             case "read_guide" -> guide(args);
+            case "about_item" -> Study.item(args);
+            case "read_config" -> Study.config(server, args);
+            case "study_mod" -> Study.mod(args);
             default -> throw new IllegalArgumentException("Unknown tool " + name);
         };
     }
@@ -175,7 +204,8 @@ public final class KnowTools {
     private static void head(StringBuilder o, Quests.Book b, Quests.Progress pr) {
         o.append("Quest book").append(b.title.isEmpty() ? "" : " \"" + b.title + "\"").append(": ").append(b.chapters.size()).append(" chapters, ")
                 .append(b.quests.size()).append(" quests.\n");
-        if (pr == null) o.append("No quest progress found for this player yet (FTB Quests not running or no saved team data), so status is unknown.\n");
+        if (pr == null && b.kind.equals("Heracles")) o.append("This is a Heracles quest book; its progress is not read, so ask the player which quests they finished.\n");
+        else if (pr == null) o.append("No quest progress found for this player yet (FTB Quests not running or no saved team data), so status is unknown.\n");
         else {
             long done = b.quests.values().stream().filter(q -> Quests.done(pr, q)).count();
             o.append("Progress of ").append(pr.who()).append(" (").append(pr.source()).append("): ").append(done).append('/').append(b.quests.size()).append(" done.\n");
@@ -307,6 +337,7 @@ public final class KnowTools {
             }
         }
         if (id == null) return null;
+        if (!Quests.book().kind.equals("FTB Quests")) return null;
         final UUID pid = id;
         Quests.Book b = Quests.book();
         ServerPlayer online = server.getPlayerList().getPlayer(pid);
@@ -319,7 +350,7 @@ public final class KnowTools {
 
     // about_mod
 
-    private static String aboutMod(JsonObject args) {
+    static String aboutMod(JsonObject args) {
         String key = s(args, "mod").strip();
         String ns = key.contains(":") ? key.substring(0, key.indexOf(':')) : key;
         Map<String, Pack.Mod> mods = Pack.mods();
@@ -391,7 +422,7 @@ public final class KnowTools {
     }
 
     /** Per namespace: items, blocks, entities, fluids. */
-    private static Map<String, int[]> namespaces() {
+    static Map<String, int[]> namespaces() {
         Map<String, int[]> m = new HashMap<>();
         for (ResourceLocation r : BuiltInRegistries.ITEM.keySet()) m.computeIfAbsent(r.getNamespace(), k -> new int[4])[0]++;
         for (ResourceLocation r : BuiltInRegistries.BLOCK.keySet()) m.computeIfAbsent(r.getNamespace(), k -> new int[4])[1]++;
@@ -414,7 +445,7 @@ public final class KnowTools {
         return out;
     }
 
-    private static List<String> scriptsMentioning(String needle, int max) {
+    static List<String> scriptsMentioning(String needle, int max) {
         List<String> out = new ArrayList<>();
         Path base = Pack.gameDir().resolve("kubejs");
         for (Path p : scripts()) {

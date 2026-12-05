@@ -42,6 +42,8 @@ public final class Quests {
 
     public static final class Book {
         public String title = "";
+        /** FTB Quests or Heracles. Progress is only read for FTB Quests. */
+        public String kind = "FTB Quests";
         public final List<Chapter> chapters = new ArrayList<>();
         public final Map<String, Quest> quests = new LinkedHashMap<>();
         public final Map<String, String> groups = new HashMap<>();
@@ -65,7 +67,7 @@ public final class Quests {
     /** The parsed book, or null when the pack has no FTB Quests book. Re-read when a file changes. */
     public static synchronized Book book() {
         Path d = dir();
-        if (!Files.isDirectory(d.resolve("chapters"))) return null;
+        if (!Files.isDirectory(d.resolve("chapters"))) return Heracles.book();
         long stamp = stamp(d);
         if (cached != null && cached.stamp == stamp) return cached;
         Book b = new Book();
