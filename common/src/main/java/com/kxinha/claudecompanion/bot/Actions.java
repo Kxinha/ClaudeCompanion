@@ -340,6 +340,11 @@ final class Actions {
         private int climbTicks;
         private String climbErr = "";
 
+        private final boolean treesOnly;
+        private final List<BlockPos> scaffold = new ArrayList<>();
+        private BreakAt unpile;
+        private String tail = "";
+
         Mine(Predicate<BlockState> filter, String what, int want, int radius, boolean force) {
             super("mine");
             this.filter = filter;
@@ -347,10 +352,36 @@ final class Actions {
             this.want = want;
             this.radius = radius;
             this.force = force;
+            String w = what.toLowerCase(Locale.ROOT);
+            treesOnly = !force && (w.contains("log") || w.contains("stem"));
+        }
+
+        /** Spots it must leave alone, like the posts of the house it is building. */
+        Mine avoid(java.util.Collection<BlockPos> spots) {
+            for (BlockPos b : spots) skip.add(b.asLong());
+            return this;
+        }
+
+        /** A log with natural leaves (or nether wart blocks) above or around it is a tree; one without is part of something built. */
+        static boolean treeLog(ServerLevel lvl, BlockPos pos) {
+            BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+            for (int dy = 0; dy <= 12; dy++) {
+                for (int dx = -2; dx <= 2; dx++) {
+                    for (int dz = -2; dz <= 2; dz++) {
+                        BlockState s = lvl.getBlockState(m.set(pos.getX() + dx, pos.getY() + dy, pos.getZ() + dz));
+                        if (s.is(net.minecraft.tags.BlockTags.WART_BLOCKS)) return true;
+                        if (!s.is(net.minecraft.tags.BlockTags.LEAVES)) continue;
+                        var prop = net.minecraft.world.level.block.LeavesBlock.PERSISTENT;
+                        if (!s.hasProperty(prop) || !s.getValue(prop)) return true;
+                    }
+                }
+            }
+            return false;
         }
 
         @Override
         void tick(Bot b, ServerPlayer p) {
+            if (ticks <= 1) b.nav.pillared.clear();
             snapshot(p);
             status = mined + "/" + want + " " + what;
             ServerLevel lvl = p.serverLevel();
@@ -389,6 +420,16 @@ final class Actions {
                         return;
                     }
                     List<BlockPos> cand = findBlocks(p, filter, radius, 24, skip);
+                    if (treesOnly && !cand.isEmpty()) {
+                        // Wood comes from trees, never from a cabin, a fence post or the bot's own house.
+                        int before = cand.size();
+                        cand.removeIf(c -> {
+                            if (treeLog(lvl, c)) return false;
+                            skip.add(c.asLong());
+                            return true;
+                        });
+                        if (cand.isEmpty() && before > 0) return;
+                    }
                     if (cand.isEmpty()) {
                         if (mined > 0) ok("mined " + mined + " " + what + ", no more within " + radius + " blocks." + gained(p));
                         else fail("no " + what + " found within " + radius + " blocks of " + here(p) + " (only loaded chunks are searched)."
@@ -432,7 +473,17 @@ final class Actions {
                     } else if (st == Nav.St.FAILED) {
                         if (fromTree && startClimb(b, p)) return;
                         skip.add(target.asLong());
-                        if (++failures > 10) fail("could not reach any " + what + " (" + b.nav.error + "), mined " + mined + "." + gained(p));
+                        if (++failures > 10) {
+                            if (mined == 0 || !pillar.isEmpty()) {
+                                fail("could not reach any " + what + " (" + b.nav.error + "), mined " + mined + "." + gained(p));
+                            } else {
+                                // Keep what it got: pick up the drops and take its pillars down, then report.
+                                tail = ", could not reach the rest (" + b.nav.error + ")";
+                                tree.clear();
+                                phase = 4;
+                            }
+                            return;
+                        }
                         phase = 0;
                     }
                 }
@@ -493,8 +544,20 @@ final class Actions {
                         }
                     }
                     if (it == null) {
+                        // Blocks it pillared or bridged with on the way to high logs come down again where it can reach them.
+                        scaffold.clear();
+                        for (BlockPos q : b.nav.pillared) {
+                            BlockState qs = lvl.getBlockState(q);
+                            if (!qs.isAir() && Inv.JUNK.test(new ItemStack(qs.getBlock().asItem()))) scaffold.add(q);
+                        }
+                        b.nav.pillared.clear();
+                        if (!scaffold.isEmpty()) {
+                            scaffold.sort((a, c) -> Integer.compare(c.getY(), a.getY()));
+                            phase = 7;
+                            return;
+                        }
                         ok("mined " + mined + " " + what + (treeLogs > 0 ? " (" + treeLogs + " of them to finish cutting the trees down)" : "")
-                                + ", now at " + here(p) + "." + gained(p));
+                                + tail + ", now at " + here(p) + "." + gained(p));
                         return;
                     }
                     if (!it.getUUID().equals(chasing) || b.nav.state() != Nav.St.WORKING) {
@@ -502,6 +565,21 @@ final class Actions {
                         chasing = it.getUUID();
                     }
                     if (b.nav.tick(p) == Nav.St.FAILED) sweepTicks += 40;
+                }
+                case 7 -> {
+                    if (unpile == null) {
+                        if (scaffold.isEmpty()) {
+                            ok("mined " + mined + " " + what + (treeLogs > 0 ? " (" + treeLogs + " of them to finish cutting the trees down)" : "")
+                                    + tail + ", took down the blocks it climbed on, now at " + here(p) + "." + gained(p));
+                            return;
+                        }
+                        unpile = new BreakAt(scaffold.remove(0)).noBuild();
+                    }
+                    unpile.ticks++;
+                    unpile.tick(b, p);
+                    if (!unpile.done()) return;
+                    unpile.cleanup(b, p);
+                    unpile = null;
                 }
                 default -> phase = 0;
             }
@@ -687,9 +765,17 @@ final class Actions {
         private final BlockPos pos;
         private Body.Digger digger;
 
+        /** Only walks and digs to get there, never builds up: taking scaffolding down must not add new scaffolding. */
+        private boolean noBuild;
+
         BreakAt(BlockPos pos) {
             super("break_block");
             this.pos = pos;
+        }
+
+        BreakAt noBuild() {
+            noBuild = true;
+            return this;
         }
 
         @Override
@@ -706,7 +792,7 @@ final class Actions {
                 return;
             }
             if (digger == null) {
-                if (b.nav.state() != Nav.St.WORKING && Body.eyeDist(p, pos) > 4.5) b.nav.go(PathSearch.reach(new World(p.serverLevel()), pos, 4.2), true);
+                if (b.nav.state() != Nav.St.WORKING && Body.eyeDist(p, pos) > 4.5) b.nav.go(PathSearch.reach(new World(p.serverLevel()), pos, 4.2), !noBuild);
                 if (Body.eyeDist(p, pos) <= 4.5 && b.nav.state() != Nav.St.WORKING) {
                     digger = new Body.Digger(pos);
                 } else {
@@ -906,6 +992,11 @@ final class Actions {
         private boolean started;
         private String ate = "";
 
+        @Override
+        boolean watched() {
+            return false;
+        }
+
         Eat(Predicate<ItemStack> filter) {
             super("eat");
             this.filter = filter;
@@ -1001,6 +1092,11 @@ final class Actions {
         private int startFish = -1;
         private int castAt, inWater, misses, fails, reels, wait;
         private double extra;
+
+        @Override
+        boolean watched() {
+            return false;
+        }
 
         Fish(int want, int radius) {
             super("fish");
@@ -1235,6 +1331,11 @@ final class Actions {
         private final UUID lookEntity;
         private boolean started;
         private int release;
+
+        @Override
+        boolean watched() {
+            return false;
+        }
 
         UseItem(Predicate<ItemStack> item, Vec3 lookAt, UUID lookEntity) {
             super("use_item");
@@ -1653,6 +1754,11 @@ final class Actions {
         private int phase;
         private int got;
         private boolean loaded;
+
+        @Override
+        boolean watched() {
+            return false;
+        }
 
         Smelt(Predicate<ItemStack> input, String what, int want, Predicate<ItemStack> fuel) {
             super("smelt");
@@ -2141,6 +2247,9 @@ final class Actions {
         private int cooldown;
         private int navFails;
         private String lastErr = "";
+        /** Compass direction per spot for stairs, null for plain blocks. */
+        private java.util.Map<Long, Direction> facing;
+        private boolean upright;
 
         Build(Predicate<ItemStack> item, String what, List<BlockPos> spots) {
             super("build");
@@ -2149,6 +2258,17 @@ final class Actions {
             this.todo = new ArrayList<>(spots);
             this.total = spots.size();
             for (BlockPos b : spots) pending.add(b.asLong());
+        }
+
+        Build facing(java.util.Map<Long, Direction> f) {
+            facing = f;
+            return this;
+        }
+
+        /** Logs and pillars stand up instead of lying on their side. */
+        Build upright() {
+            upright = true;
+            return this;
         }
 
         static List<BlockPos> shape(BlockPos a, BlockPos b, String mode) {
@@ -2272,7 +2392,7 @@ final class Actions {
                 b.nav.stop(p);
             }
             Inv.hold(p, item);
-            String err = Body.place(p, t);
+            String err = Body.place(p, t, facing == null ? null : facing.get(t.asLong()), upright);
             if (err == null) {
                 placed++;
                 drop(t);

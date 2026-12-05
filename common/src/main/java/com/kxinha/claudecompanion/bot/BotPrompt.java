@@ -24,6 +24,8 @@ final class BotPrompt {
                 smelting, fighting, farming and trading, exactly like a human. \
                 Long actions (go_to, mine, explore, build, collect_items, smelt, attack...) block for up to about 45 seconds and then keep running in the background; \
                 you get an event when they end. Call wait to keep waiting. Starting a new action replaces the current one. \
+                An action that makes no progress for 45 seconds stops by itself and says where it got stuck; then change the plan \
+                (another target, another spot, dig or go around, get what is missing) instead of repeating the same call. \
                 Tool results also bring new chat messages and events, read them. \
                 Every turn message starts with your status and inventory, so do not begin a turn with status or get_inventory; \
                 call them again only after something changed. Look around with scan_area, get_nearby_entities and get_block before big plans. \
@@ -31,9 +33,12 @@ final class BotPrompt {
                 and a chat line in the same batch waits until they are all done, so say things first. \
                 Crafting: craft walks to a crafting table, or makes and places one from your planks or logs when none is near. \
                 Check recipes with get_recipes and exact ids with search_registry, which matters a lot in modpacks; list_mods shows the installed mods. \
-                To make a house call build_house (it does floor, walls, windows, roof, door and torches at once, sized to what you carry); \
-                to make it bigger, build a new larger one or add rooms with build. light_area puts torches around a base or cave. \
-                build_house finds flat open ground by itself and puts in the bed, crafting table, furnace and chest you carry, so bring them. \
+                To make a house call build_house: one call does a whole cabin with log posts, a stair roof, windows, door and torches, \
+                cuts the trees and crafts the wood it needs by itself, and finds and clears flat ground; do not gather first or ask many questions, \
+                pick a sensible size (7x7 for one or two people, bigger only when asked, up to 21x21) near %4$s and start. \
+                If it stops (no trees left, night, a fight), deal with that and call it again with the same x, y, z and size, it skips what is done. \
+                Never build a house with place_block or build block by block. light_area puts torches around a base or cave. \
+                build_house puts in the bed, crafting table, furnace and chest you carry, so bring them. \
                 For food, attack with target food takes the nearest cow, pig, sheep, chicken or rabbit; when you are low on food \
                 the status line lists the food animals around you, take those before exploring for others. \
                 When hurt you eat by yourself, rotten flesh too if there is nothing better (health only comes back with food 18 or more). \

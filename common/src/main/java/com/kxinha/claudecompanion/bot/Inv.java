@@ -122,6 +122,21 @@ final class Inv {
         return n;
     }
 
+    /** Changes whenever an item, a count or a tool's wear changes anywhere in the inventory. */
+    static int fingerprint(ServerPlayer p) {
+        Inventory inv = p.getInventory();
+        int h = 1;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            ItemStack s = inv.getItem(i);
+            if (s.isEmpty()) continue;
+            h = h * 31 + i;
+            h = h * 31 + System.identityHashCode(s.getItem());
+            h = h * 31 + s.getCount();
+            h = h * 31 + s.getDamageValue();
+        }
+        return h;
+    }
+
     static int find(ServerPlayer p, Predicate<ItemStack> f) {
         Inventory inv = p.getInventory();
         if (f.test(inv.getItem(inv.selected))) return inv.selected;

@@ -102,9 +102,32 @@ final class Plans {
         return l;
     }
 
-    /** Plans a house next to the bot (or at a corner), returns the action or an error text. */
+    /** Roof layers above the wall top at most; wider houses get a flat top there instead of a towering roof. */
+    private static final int ROOF_LAYERS = 5;
+    static final Predicate<ItemStack> STAIRS = s -> !s.isEmpty() && s.getItem() instanceof BlockItem bi
+            && bi.getBlock() instanceof net.minecraft.world.level.block.StairBlock;
+    static final Predicate<ItemStack> PLANKS = s -> s.is(ItemTags.PLANKS);
+    static final Predicate<ItemStack> LOGS = s -> s.is(ItemTags.LOGS);
+    static final Predicate<ItemStack> DOORS = s -> s.is(ItemTags.DOORS);
+    static final Predicate<ItemStack> TABLE = s -> s.is(Items.CRAFTING_TABLE);
+
+    private static Direction side(String q, Direction dflt) {
+        return switch (q) {
+            case "north" -> Direction.NORTH;
+            case "south" -> Direction.SOUTH;
+            case "east" -> Direction.EAST;
+            case "west" -> Direction.WEST;
+            default -> dflt;
+        };
+    }
+
+    /**
+     * Plans a house next to the bot (or at a corner), returns the action or an error text. A cabin has log corner posts,
+     * a pitched roof of stairs with gable ends and an overhang, and gets its wood by itself (cuts trees, crafts planks,
+     * stairs and a door). The simple style is the old box with a flat roof from what it carries.
+     */
     static Object house(Bot b, ServerPlayer p, Integer cx, Integer cy, Integer cz, int width, int depth, int height,
-                        String doorSide, String materialQ, String roofQ, boolean windows, boolean torches) {
+                        String doorSide, String materialQ, String roofQ, boolean windows, boolean torches, boolean cabin, boolean gather) {
         ServerLevel lvl = p.serverLevel();
         BlockPos me = p.blockPosition();
         int x1, x2, z1, z2, y = cy != null ? cy : me.getY();
@@ -114,12 +137,7 @@ final class Plans {
             z1 = cz;
             x2 = x1 + width - 1;
             z2 = z1 + depth - 1;
-            door = switch (doorSide) {
-                case "north" -> Direction.NORTH;
-                case "east" -> Direction.EAST;
-                case "west" -> Direction.WEST;
-                default -> Direction.SOUTH;
-            };
+            door = side(doorSide, Direction.SOUTH);
         } else {
             // In front of the bot, door facing it, so it starts outside and walks in.
             Direction f = p.getDirection();
@@ -130,30 +148,29 @@ final class Plans {
                 case EAST -> { x1 = bx + 2; x2 = x1 + depth - 1; z1 = bz - width / 2; z2 = z1 + width - 1; }
                 default -> { x2 = bx - 2; x1 = x2 - depth + 1; z1 = bz - width / 2; z2 = z1 + width - 1; }
             }
-            door = f.getOpposite();
-            if (!doorSide.isEmpty() && !doorSide.equals("auto")) {
-                door = switch (doorSide) {
-                    case "north" -> Direction.NORTH;
-                    case "east" -> Direction.EAST;
-                    case "west" -> Direction.WEST;
-                    default -> Direction.SOUTH;
-                };
-            }
+            door = side(doorSide, f.getOpposite());
         }
+        // The ridge runs along the longer side; the roof climbs one block per row from the eaves.
+        boolean alongX = x2 - x1 >= z2 - z1;
+        int rows = (alongX ? z2 - z1 : x2 - x1) + 3;
+        int layers = Math.min((rows - 1) / 2, ROOF_LAYERS);
+        int top = cabin ? height - 1 + layers : height;
+
         // Look for the flattest open ground around that spot: little to fill, little to dig, no trees, water or buildings.
         World w = new World(lvl);
         List<BlockPos> clear = new ArrayList<>();
         if (cx == null) {
             Direction f = door.getOpposite();
-            Direction side = f.getClockWise();
+            Direction sd = f.getClockWise();
             double best = Double.MAX_VALUE;
             int bx = 0, bz = 0, by = 0;
-            for (int fwd = 0; fwd <= 6; fwd++) {
-                for (int lat = -4; lat <= 4; lat++) {
+            int step = width * depth > 150 ? 2 : 1;
+            for (int fwd = 0; fwd <= 6; fwd += step) {
+                for (int lat = -4; lat <= 4; lat += step) {
                     for (int dy = -1; dy <= 1; dy++) {
                         if (cy != null && dy != 0) continue;
-                        int ox = f.getStepX() * fwd + side.getStepX() * lat, oz = f.getStepZ() * fwd + side.getStepZ() * lat;
-                        double c = siteCost(lvl, w, x1 + ox, z1 + oz, x2 + ox, z2 + oz, y + dy, height, null);
+                        int ox = f.getStepX() * fwd + sd.getStepX() * lat, oz = f.getStepZ() * fwd + sd.getStepZ() * lat;
+                        double c = siteCost(lvl, w, x1 + ox, z1 + oz, x2 + ox, z2 + oz, y + dy, height, top, cabin, null);
                         if (c < 0) continue;
                         c += 0.4 * (fwd + Math.abs(lat)) + 1.5 * Math.abs(dy);
                         if (c < best) {
@@ -175,18 +192,20 @@ final class Plans {
             z2 += bz;
             y += by;
         }
-        siteCost(lvl, w, x1, z1, x2, z2, y, height, clear);
+        siteCost(lvl, w, x1, z1, x2, z2, y, height, top, cabin, clear);
         int dx = switch (door) { case EAST -> x2; case WEST -> x1; default -> (x1 + x2) / 2; };
         int dz = switch (door) { case SOUTH -> z2; case NORTH -> z1; default -> (z1 + z2) / 2; };
         BlockPos doorPos = new BlockPos(dx, y, dz);
 
         // Spots.
-        List<BlockPos> floor = new ArrayList<>(), walls = new ArrayList<>(), glass = new ArrayList<>(), roof = new ArrayList<>();
+        List<BlockPos> floor = new ArrayList<>(), posts = new ArrayList<>(), walls = new ArrayList<>(), glass = new ArrayList<>();
+        List<BlockPos> roof = new ArrayList<>(), ridge = new ArrayList<>();
+        java.util.Map<Long, Direction> facing = new java.util.HashMap<>();
         for (int x = x1; x <= x2; x++) {
             for (int z = z1; z <= z2; z++) {
                 BlockPos f = new BlockPos(x, y - 1, z);
                 if (lvl.getBlockState(f).canBeReplaced()) floor.add(f);
-                roof.add(new BlockPos(x, y + height, z));
+                if (!cabin) ridge.add(new BlockPos(x, y + height, z));
             }
         }
         for (int h = 0; h < height; h++) {
@@ -196,6 +215,10 @@ final class Plans {
                     BlockPos c = new BlockPos(x, y + h, z);
                     if (x == dx && z == dz && h < 2) continue;
                     boolean corner = (x == x1 || x == x2) && (z == z1 || z == z2);
+                    if (corner && cabin) {
+                        posts.add(c);
+                        continue;
+                    }
                     // Windows at eye height, every third block along each wall, away from corners and the door.
                     boolean along = z == z1 || z == z2;
                     int off = along ? x - x1 : z - z1;
@@ -203,6 +226,29 @@ final class Plans {
                     boolean nearDoor = Math.abs(x - dx) + Math.abs(z - dz) <= 1;
                     if (windows && h == 1 && !corner && !nearDoor && off >= 2 && off <= len - 2 && (off - len / 2) % 3 == 0) glass.add(c);
                     else walls.add(c);
+                }
+            }
+        }
+        if (cabin) {
+            int c1 = alongX ? z1 : x1, a1 = alongX ? x1 : z1, a2 = alongX ? x2 : z2;
+            for (int r = 0; r < rows; r++) {
+                int kr = Math.min(r, rows - 1 - r), k = Math.min(kr, layers);
+                boolean flat = kr >= layers || rows % 2 == 1 && kr == (rows - 1) / 2;
+                Direction up = r < rows - 1 - r ? (alongX ? Direction.SOUTH : Direction.EAST) : (alongX ? Direction.NORTH : Direction.WEST);
+                int c = c1 - 1 + r, hy = y + height - 1 + k;
+                for (int a = a1 - 1; a <= a2 + 1; a++) {
+                    BlockPos pos = alongX ? new BlockPos(a, hy, c) : new BlockPos(c, hy, a);
+                    if (flat) {
+                        ridge.add(pos);
+                    } else {
+                        roof.add(pos);
+                        facing.put(pos.asLong(), up);
+                    }
+                }
+                // Gable ends: the triangle of wall under this row of roof, at both ends of the ridge.
+                for (int g = 1; g < k; g++) {
+                    walls.add(alongX ? new BlockPos(a1, y + height - 1 + g, c) : new BlockPos(c, y + height - 1 + g, a1));
+                    walls.add(alongX ? new BlockPos(a2, y + height - 1 + g, c) : new BlockPos(c, y + height - 1 + g, a2));
                 }
             }
         }
@@ -219,6 +265,11 @@ final class Plans {
                 lights.add(room.at(room.umax, 2));
                 lights.add(room.at(0, 3));
             }
+            if (width * depth >= 150) {
+                lights.add(room.at(room.umax / 2, room.vmax / 2 + 2));
+                lights.add(room.at(room.umax, room.vmax / 2));
+                lights.add(room.at(0, room.vmax / 2 + 1));
+            }
             for (BlockPos taken : List.of(table, furnace, chest, bedFoot, room.at(room.umax / 2, 0), inside, bedStand)) lights.removeIf(taken::equals);
         }
 
@@ -230,62 +281,143 @@ final class Plans {
             glass.clear();
         }
         int needWalls = walls.size() + floor.size();
-        int needAll = needWalls + roof.size();
-        Material wall = pick(p, materialQ, needAll, needWalls);
-        if (wall == null) return materialQ.isBlank() ? shortage(p, needAll) : "You have no " + materialQ + ".";
-        int have = Inv.count(p, wall.filter);
-        Material roofM = wall;
-        if (!roofQ.isBlank()) {
-            roofM = new Material(roofQ, Inv.itemFilter(roofQ));
-            if (Inv.count(p, roofM.filter) < roof.size()) return "Not enough " + roofQ + " for the roof: it needs " + roof.size() + ".";
-        } else if (have < needAll) {
-            // Walls in one material, the roof in another one it has enough of.
-            Material other = null;
-            for (Material m : materials()) {
-                if (m.name.equals(wall.name)) continue;
-                if (Inv.count(p, m.filter) >= roof.size()) {
-                    other = m;
-                    break;
+        int woodHave = Inv.count(p, PLANKS) + 4 * Inv.count(p, LOGS);
+        Material wall;
+        if (!materialQ.isBlank()) {
+            Predicate<ItemStack> f = Inv.itemFilter(materialQ);
+            boolean wood = materialQ.contains("plank");
+            if (Inv.count(p, f) == 0 && !(wood && gather)) return "You have no " + materialQ + ".";
+            wall = new Material(materialQ, f);
+        } else if (cabin && (gather || woodHave >= needWalls + posts.size())) {
+            wall = materials().get(0);
+        } else {
+            wall = pick(p, "", needWalls + posts.size() + roof.size() + ridge.size(), needWalls + posts.size());
+            if (wall == null) return shortage(p, needWalls + ridge.size());
+        }
+        boolean woodWalls = wall.name.equals("planks") || materialQ.contains("plank");
+        boolean fetch = cabin && gather;
+        if (!fetch || !woodWalls) {
+            // What does not come from trees has to be in the inventory: check it now instead of stopping halfway.
+            int need = needWalls + (!fetch && cabin && Inv.count(p, LOGS) < posts.size() ? posts.size() : 0);
+            int have = Inv.count(p, wall.filter);
+            if (have < need) {
+                return "Not enough " + wall.name + " for a " + width + "x" + depth + " house with " + height + " high walls: the floor and walls need "
+                        + need + ", you have " + have + ". Make it smaller (width, depth, height)"
+                        + (cabin && !woodWalls ? ", or build it from planks" : cabin ? ", or leave gather on so you cut the wood yourself"
+                        : ", or get more blocks first (one log makes 4 planks)") + ".";
+            }
+        }
+        if (!fetch) {
+            int need = needWalls + (cabin && Inv.count(p, LOGS) < posts.size() ? posts.size() : 0);
+            int roofNeed = roof.size() + ridge.size();
+            boolean roofOk = Inv.count(p, STAIRS) >= roof.size() && Inv.count(p, wall.filter) - need >= ridge.size();
+            if (!roofOk) {
+                for (Material m : materials()) {
+                    int n = Inv.count(p, m.filter) - (m.name.equals(wall.name) ? need : 0);
+                    if (n >= roofNeed) roofOk = true;
                 }
             }
-            if (other == null) {
-                return "Not enough blocks for a " + width + "x" + depth + " house with " + height + " high walls: it needs about " + needAll
-                        + " (" + needWalls + " for floor and walls, " + roof.size() + " for the roof) and you have " + have + " " + wall.name
-                        + ". Make it smaller (width, depth, height), or get more blocks first (one log makes 4 planks).";
+            if (!roofOk && roofQ.isBlank()) {
+                return "Not enough blocks left for the roof of a " + width + "x" + depth + " house: it needs about " + roofNeed
+                        + " more after the walls. Make it smaller, or get more blocks first (one log makes 4 planks).";
             }
-            roofM = other;
         }
-        if (have < needWalls) return "Not enough " + wall.name + " for the walls: they need " + needWalls + ", you have " + have + ".";
 
-        String where = Actions.fmt(new BlockPos(x1, y, z1)) + " to " + Actions.fmt(new BlockPos(x2, y + height, z2));
-        Seq s = new Seq("build_house", "House " + width + "x" + depth + " from " + where + ", door at " + Actions.fmt(doorPos)
-                + " facing " + door.getName());
+        // Everything the house is made of, so the scaffold cleanup never touches it and wood cutting never takes the posts.
+        java.util.Set<Long> planned = new java.util.HashSet<>();
+        for (List<BlockPos> l : List.of(floor, posts, walls, glass, roof, ridge)) for (BlockPos q : l) planned.add(q.asLong());
+        planned.add(doorPos.asLong());
+        planned.add(doorPos.above().asLong());
+        java.util.Set<Long> free = new java.util.HashSet<>();
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+        for (int x = x1 - 3; x <= x2 + 3; x++) {
+            for (int z = z1 - 3; z <= z2 + 3; z++) {
+                for (int h = 0; h <= top + 1; h++) {
+                    if (lvl.getBlockState(m.set(x, y + h, z)).canBeReplaced()) free.add(m.asLong());
+                }
+            }
+        }
+        for (BlockPos q : clear) free.add(q.asLong());
+        List<BlockPos> keep = new ArrayList<>(posts);
+
+        String where = Actions.fmt(new BlockPos(x1, y, z1)) + " to " + Actions.fmt(new BlockPos(x2, y + top, z2));
+        String again = " To finish or repair it later call build_house again with x " + x1 + ", y " + y + ", z " + z1 + ", width " + (x2 - x1 + 1)
+                + ", depth " + (z2 - z1 + 1) + ", height " + height + ", door " + door.getName() + (cabin ? "" : ", style simple")
+                + " (blocks already in place are skipped)";
+        Seq s = new Seq("build_house", (cabin ? "Cabin " : "House ") + width + "x" + depth + " from " + where + ", door at "
+                + Actions.fmt(doorPos) + " facing " + door.getName() + "." + again);
         if (!clear.isEmpty()) s.step("clearing", new Clear(clear), true);
-        if (!floor.isEmpty()) s.step("floor", new Actions.Build(wall.filter, wall.name, floor), true);
-        s.step("walls", new Actions.Build(wall.filter, wall.name, walls), false);
+        Material wallM = wall;
+        if (cabin && gather) {
+            List<BlockPos> plankSpots = new ArrayList<>();
+            if (woodWalls) {
+                plankSpots.addAll(floor);
+                plankSpots.addAll(walls);
+            }
+            s.step("wood for the walls", new Wood(plankSpots, posts, List.of(), table, true, keep), false);
+        }
+        if (!floor.isEmpty()) s.step("floor", new Lazy("build", () -> new Actions.Build(wallM.filter, wallM.name, floor)), true);
+        if (!posts.isEmpty()) {
+            s.step("corner posts", new Lazy("build", () -> Inv.count(p, LOGS) >= empty(lvl, posts) ? new Actions.Build(LOGS, "logs", posts).upright()
+                    : new Actions.Build(wallM.filter, wallM.name, posts)), false);
+        }
+        s.step("walls", new Actions.Build(wallM.filter, wallM.name, walls), false);
         if (!glass.isEmpty()) s.step("windows", new Actions.Build(glassF, "glass", glass), true);
-        s.step("roof", new Actions.Build(roofM.filter, roofM.name, roof), false);
-        Predicate<ItemStack> doorF = st -> st.is(ItemTags.DOORS);
-        if (Inv.count(p, doorF) > 0) s.step("door", new Actions.Place(doorF, "door", doorPos), true);
+        if (cabin) {
+            if (gather) s.step("wood for the roof", new Wood(ridge, List.of(), roof, table, false, keep), false);
+            if (!roofQ.isBlank()) {
+                Predicate<ItemStack> rf = Inv.itemFilter(roofQ);
+                List<BlockPos> all = new ArrayList<>(roof);
+                all.addAll(ridge);
+                s.step("roof", new Actions.Build(rf, roofQ, all).facing(facing), false);
+            } else {
+                // Stairs first; when they run out the rest of the slope becomes plain blocks, never a hole.
+                if (!roof.isEmpty()) s.step("roof", new Lazy("build", () -> new Actions.Build(STAIRS, "stairs", roof).facing(facing)), true);
+                List<BlockPos> rest = new ArrayList<>(roof);
+                rest.addAll(ridge);
+                s.step("roof top", new Lazy("build", () -> {
+                    int left = empty(lvl, rest);
+                    Material rm = Inv.count(p, PLANKS) >= left ? materials().get(0) : Inv.count(p, wallM.filter) >= left ? wallM : most(p);
+                    return new Actions.Build(rm.filter, rm.name, rest);
+                }), false);
+            }
+            s.step("scaffold cleanup", new Tidy(x1 - 3, y, z1 - 3, x2 + 3, y + top + 1, z2 + 3, free, planned), true);
+        } else {
+            Material roofM = !roofQ.isBlank() ? new Material(roofQ, Inv.itemFilter(roofQ)) : null;
+            s.step("roof", new Lazy("build", () -> {
+                Material rm = roofM != null ? roofM : Inv.count(p, wallM.filter) >= empty(lvl, ridge) ? wallM : most(p);
+                return new Actions.Build(rm.filter, rm.name, ridge);
+            }), false);
+        }
+        s.step("door", new Lazy("place_block", () -> {
+            if (lvl.getBlockState(doorPos).is(net.minecraft.tags.BlockTags.DOORS)) return new Note("already in place");
+            if (Inv.count(p, DOORS) == 0) {
+                return new Note("no door in the inventory, the doorway at " + Actions.fmt(doorPos)
+                        + " is open: craft a door (6 planks at a crafting table) and place_block it there");
+            }
+            return new Actions.Place(DOORS, "door", doorPos);
+        }), true);
         List<String> missing = new ArrayList<>();
         Predicate<ItemStack> bedF = st -> st.is(ItemTags.BEDS);
         if (Inv.count(p, bedF) > 0) s.step("bed", new Actions.Place(bedF, "bed", bedFoot, bedStand), true);
         else missing.add("a bed (3 wool and 3 planks)");
-        Predicate<ItemStack> tableF = st -> st.is(Items.CRAFTING_TABLE);
-        if (Inv.count(p, tableF) > 0) s.step("crafting table", new Actions.Place(tableF, "crafting table", table), true);
+        s.step("crafting table", new Lazy("place_block", () -> {
+            if (lvl.getBlockState(table).is(net.minecraft.world.level.block.Blocks.CRAFTING_TABLE)) return new Note("in place at " + Actions.fmt(table));
+            if (Inv.count(p, TABLE) == 0) return new Note("none carried");
+            return new Actions.Place(TABLE, "crafting table", table);
+        }), true);
         Predicate<ItemStack> furnaceF = st -> st.is(Items.FURNACE);
         if (Inv.count(p, furnaceF) > 0) s.step("furnace", new Actions.Place(furnaceF, "furnace", furnace), true);
         else missing.add("a furnace (8 cobblestone)");
         Predicate<ItemStack> chestF = st -> st.is(Items.CHEST);
         if (Inv.count(p, chestF) > 0) s.step("chest", new Actions.Place(chestF, "chest", chest), true);
         else missing.add("a chest (8 planks)");
-        int torchN = Inv.count(p, st -> st.is(Items.TORCH));
-        if (torchN > 0 && !lights.isEmpty()) {
-            s.step("torches", new Actions.Build(st -> st.is(Items.TORCH), "torch", lights.subList(0, Math.min(torchN, lights.size()))), true);
-        }
-        if (Inv.count(p, doorF) == 0) {
-            s.step("note", new Note("no door in the inventory, the doorway at " + Actions.fmt(doorPos)
-                    + " is open: craft a door (6 planks at a crafting table) and place_block it there"), true);
+        if (!lights.isEmpty()) {
+            s.step("torches", new Lazy("build", () -> {
+                int n = Inv.count(p, st -> st.is(Items.TORCH));
+                if (n == 0) return new Note("no torches carried");
+                return new Actions.Build(st -> st.is(Items.TORCH), "torch", lights.subList(0, Math.min(n, lights.size())));
+            }), true);
         }
         if (!missing.isEmpty()) {
             s.step("furniture", new Note("spots left inside for " + String.join(", ", missing) + ": bed foot at " + Actions.fmt(bedFoot)
@@ -293,6 +425,312 @@ final class Plans {
         }
         b.rememberHome(p, new BlockPos((x1 + x2) / 2, y, (z1 + z2) / 2));
         return s;
+    }
+
+    /** How many of the spots are still open. */
+    static int empty(ServerLevel lvl, List<BlockPos> spots) {
+        int n = 0;
+        for (BlockPos q : spots) if (lvl.getBlockState(q).canBeReplaced()) n++;
+        return n;
+    }
+
+    private static Material most(ServerPlayer p) {
+        Material best = materials().get(0);
+        int bestN = -1;
+        for (Material m : materials()) {
+            int n = Inv.count(p, m.filter);
+            if (n > bestN) {
+                bestN = n;
+                best = m;
+            }
+        }
+        return best;
+    }
+
+    /** Builds its action only when its turn comes, so it can choose with what the bot carries by then. */
+    static final class Lazy extends Action {
+        private final java.util.function.Supplier<Action> make;
+        private Action a;
+
+        Lazy(String kind, java.util.function.Supplier<Action> make) {
+            super(kind);
+            this.make = make;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            if (a == null) a = make.get();
+            a.ticks++;
+            a.tick(b, p);
+            status = a.status;
+            if (!a.done()) return;
+            if (a.failed) fail(a.result());
+            else ok(a.result());
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (a != null) a.cleanup(b, p);
+            else b.nav.stop(p);
+        }
+    }
+
+    /** The planks item a log makes, by name: oak_log, stripped_oak_wood and oak_wood all give oak_planks. */
+    static net.minecraft.world.item.Item planksFor(net.minecraft.world.item.Item log) {
+        String id = Inv.id(log);
+        int c = id.indexOf(':');
+        String ns = id.substring(0, c + 1), path = id.substring(c + 1);
+        if (path.startsWith("stripped_")) path = path.substring(9);
+        if (path.equals("bamboo_block")) path = "bamboo_planks";
+        for (String suf : new String[]{"_log", "_wood", "_stem", "_hyphae"}) {
+            if (path.endsWith(suf)) {
+                path = path.substring(0, path.length() - suf.length()) + "_planks";
+                break;
+            }
+        }
+        if (!path.endsWith("_planks")) return null;
+        net.minecraft.world.item.Item it = Inv.exactItem(ns + path);
+        return it != null && new ItemStack(it).is(ItemTags.PLANKS) ? it : null;
+    }
+
+    /** The stairs or door made of the planks it carries most of, like oak_planks to oak_stairs. */
+    private static net.minecraft.world.item.Item fromPlanks(ServerPlayer p, String suffix) {
+        return fromPlanks(p, suffix, java.util.Set.of());
+    }
+
+    private static net.minecraft.world.item.Item fromPlanks(ServerPlayer p, String suffix, java.util.Set<net.minecraft.world.item.Item> skip) {
+        java.util.Map<net.minecraft.world.item.Item, Integer> n = new java.util.HashMap<>();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = p.getInventory().getItem(i);
+            if (PLANKS.test(st)) n.merge(st.getItem(), st.getCount(), Integer::sum);
+        }
+        List<java.util.Map.Entry<net.minecraft.world.item.Item, Integer>> l = new ArrayList<>(n.entrySet());
+        l.sort((a, c) -> c.getValue() - a.getValue());
+        for (var e : l) {
+            String id = Inv.id(e.getKey());
+            if (!id.endsWith("_planks")) continue;
+            net.minecraft.world.item.Item it = Inv.exactItem(id.substring(0, id.length() - 7) + suffix);
+            if (it != null && !skip.contains(it) && e.getValue() >= 6) return it;
+        }
+        return null;
+    }
+
+    /**
+     * Gets the wood the next part of a house needs, like a player would: cuts whole trees (never logs of anything built),
+     * crafts planks, puts a crafting table where the house's own goes and crafts stairs and a door there.
+     */
+    static final class Wood extends Action {
+        private final List<BlockPos> plankSpots, logSpots, stairSpots, keep;
+        private final BlockPos tableSpot;
+        private final boolean door;
+        private final List<String> log = new ArrayList<>();
+        private Action sub;
+        private int phase, next;
+        /** No stairs can be made (no recipe for this wood, or crafting failed): the slope gets planks instead. */
+        private boolean noStairs;
+        /** Stairs come from one kind of planks per craft: with mixed wood it crafts again from the next kind. */
+        private final java.util.Set<net.minecraft.world.item.Item> stairKinds = new java.util.HashSet<>();
+
+        Wood(List<BlockPos> plankSpots, List<BlockPos> logSpots, List<BlockPos> stairSpots, BlockPos tableSpot, boolean door, List<BlockPos> keep) {
+            super("wood");
+            this.plankSpots = plankSpots;
+            this.logSpots = logSpots;
+            this.stairSpots = stairSpots;
+            this.tableSpot = tableSpot;
+            this.door = door;
+            this.keep = keep;
+        }
+
+        private boolean wantsDoor(ServerPlayer p) {
+            return door && Inv.count(p, DOORS) == 0;
+        }
+
+        private int stairsMissing(ServerPlayer p) {
+            return Math.max(0, empty(p.serverLevel(), stairSpots) - Inv.count(p, STAIRS));
+        }
+
+        private int stairShort(ServerPlayer p) {
+            return noStairs ? 0 : stairsMissing(p);
+        }
+
+        /** Spots that take planks as they are. */
+        private int plankSpotsOpen(ServerPlayer p) {
+            return empty(p.serverLevel(), plankSpots) + (noStairs ? stairsMissing(p) : 0);
+        }
+
+        /** Planks still needed for the spots, the stairs and door to craft and a table if there is none. */
+        private int planksNeeded(ServerPlayer p) {
+            int crafts = (stairShort(p) + 3) / 4;
+            boolean table = (crafts > 0 || wantsDoor(p)) && Inv.count(p, TABLE) == 0 && Actions.nearestTable(p, 24) == null;
+            return plankSpotsOpen(p) + crafts * 6 + (wantsDoor(p) ? 6 : 0) + (table ? 4 : 0);
+        }
+
+        private void run(Action a, int after) {
+            sub = a;
+            next = after;
+            phase = 99;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            snapshot(p);
+            if (phase == 99) {
+                sub.ticks++;
+                sub.tick(b, p);
+                status = sub.describe();
+                if (!sub.done()) return;
+                sub.cleanup(b, p);
+                String r = sub.result();
+                int cut = r.indexOf(" Inventory change");
+                if (cut > 0) r = r.substring(0, cut);
+                if (sub.failed) log.add(sub.kind + " failed (" + r.strip() + ")");
+                sub = null;
+                phase = next;
+                return;
+            }
+            ServerLevel lvl = p.serverLevel();
+            switch (phase) {
+                case 0 -> {
+                    int plankShort = Math.max(0, planksNeeded(p) - Inv.count(p, PLANKS));
+                    int logShort = empty(lvl, logSpots) + (plankShort + 3) / 4 - Inv.count(p, LOGS);
+                    if (logShort > 0) {
+                        log.add("needed " + logShort + " more logs");
+                        run(new Actions.Mine(Inv.blockFilter("#minecraft:logs"), "logs", logShort, 48, false).avoid(keep), 1);
+                    } else {
+                        phase = 1;
+                    }
+                }
+                case 1 -> {
+                    int want = planksNeeded(p) - Inv.count(p, PLANKS);
+                    int spare = Inv.count(p, LOGS) - empty(lvl, logSpots);
+                    int made = 0;
+                    for (int i = 0; i < 36 && want > 0 && spare > 0; i++) {
+                        ItemStack st = p.getInventory().getItem(i);
+                        if (!LOGS.test(st)) continue;
+                        net.minecraft.world.item.Item pl = planksFor(st.getItem());
+                        if (pl == null) continue;
+                        int n = BotCompat.craft(p, pl, Math.min(want, spare * 4), false).made();
+                        made += n;
+                        want -= n;
+                        spare -= (n + 3) / 4;
+                    }
+                    if (made > 0) log.add("crafted " + made + " planks");
+                    phase = 2;
+                }
+                case 2 -> {
+                    boolean craftSome = stairShort(p) > 0 || wantsDoor(p);
+                    if (craftSome && Actions.nearestTable(p, 24) == null) {
+                        if (Inv.count(p, TABLE) == 0) BotCompat.craft(p, Items.CRAFTING_TABLE, 1, false);
+                        if (Inv.count(p, TABLE) > 0 && tableSpot != null && lvl.getBlockState(tableSpot).canBeReplaced()) {
+                            run(new Actions.Place(TABLE, "crafting table", tableSpot), 3);
+                            return;
+                        }
+                    }
+                    phase = 3;
+                }
+                case 3 -> {
+                    int n = stairShort(p);
+                    net.minecraft.world.item.Item st = n > 0 ? fromPlanks(p, "_stairs") : null;
+                    if (st != null) {
+                        stairKinds.add(st);
+                        run(new Actions.Craft(st, n), 4);
+                    } else if (n > 0) {
+                        noStairs = true;
+                        log.add("no stairs recipe for this wood, the roof slope gets planks");
+                        phase = 0;
+                    } else {
+                        phase = 4;
+                    }
+                }
+                case 4 -> {
+                    net.minecraft.world.item.Item more = stairShort(p) > 0 ? fromPlanks(p, "_stairs", stairKinds) : null;
+                    if (more != null && stairKinds.size() < 4 && stairKinds.add(more) && Inv.count(p, PLANKS) >= 6) {
+                        run(new Actions.Craft(more, stairShort(p)), 4);
+                        return;
+                    }
+                    if (stairShort(p) > 0) {
+                        // Crafting fell short: the rest of the slope gets planks, fetched now so the roof has no holes.
+                        noStairs = true;
+                        log.add("still " + stairsMissing(p) + " stairs short, those spots get planks");
+                        phase = 0;
+                        return;
+                    }
+                    net.minecraft.world.item.Item d = wantsDoor(p) ? fromPlanks(p, "_door") : null;
+                    if (d != null) run(new Actions.Craft(d, 1), 5);
+                    else phase = 5;
+                }
+                default -> {
+                    int pl = Inv.count(p, PLANKS), lg = Inv.count(p, LOGS), sr = Inv.count(p, STAIRS);
+                    String have = "carrying " + pl + " planks, " + lg + " logs" + (stairSpots.isEmpty() ? "" : ", " + sr + " stairs");
+                    if (plankSpotsOpen(p) > pl + 4 * Math.max(0, lg - empty(lvl, logSpots))) {
+                        fail("not enough wood: " + String.join(", ", log) + ", " + have + ". Explore to a forest or bring planks, then build_house again");
+                        return;
+                    }
+                    ok((log.isEmpty() ? "had enough" : String.join(", ", log)) + ", " + have);
+                }
+            }
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (sub != null && !sub.done()) sub.cleanup(b, p);
+            b.nav.stop(p);
+        }
+    }
+
+    /** Takes away what it pillared or stood on while building (dirt, cobblestone...) that is not part of the house. */
+    static final class Tidy extends Action {
+        private final int x1, y1, z1, x2, y2, z2;
+        private final java.util.Set<Long> free, planned;
+        private Clear clear;
+
+        Tidy(int x1, int y1, int z1, int x2, int y2, int z2, java.util.Set<Long> free, java.util.Set<Long> planned) {
+            super("tidy");
+            this.x1 = x1;
+            this.y1 = y1;
+            this.z1 = z1;
+            this.x2 = x2;
+            this.y2 = y2;
+            this.z2 = z2;
+            this.free = free;
+            this.planned = planned;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            if (clear == null) {
+                ServerLevel lvl = p.serverLevel();
+                List<BlockPos> junk = new ArrayList<>();
+                BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+                for (int x = x1; x <= x2; x++) {
+                    for (int z = z1; z <= z2; z++) {
+                        for (int y = y1; y <= y2; y++) {
+                            long k = BlockPos.asLong(x, y, z);
+                            if (!free.contains(k) || planned.contains(k)) continue;
+                            BlockState s = lvl.getBlockState(m.set(x, y, z));
+                            if (!s.isAir() && Inv.JUNK.test(new ItemStack(s.getBlock().asItem()))) junk.add(m.immutable());
+                        }
+                    }
+                }
+                if (junk.isEmpty()) {
+                    ok("nothing left over");
+                    return;
+                }
+                clear = new Clear(junk);
+            }
+            clear.ticks++;
+            clear.tick(b, p);
+            status = clear.status;
+            if (!clear.done()) return;
+            if (clear.failed) fail(clear.result());
+            else ok(clear.result().replace("cleared", "took away") + " the bot used as scaffolding");
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (clear != null) clear.cleanup(b, p);
+            b.nav.stop(p);
+        }
     }
 
     /** The inside of a house in door relative steps: u along the back wall from the left, v from the back wall towards the door. */
@@ -325,10 +763,12 @@ final class Plans {
     }
 
     /**
-     * How much work a house spot is: blocks to fill under the floor plus blocks to dig out of the room.
-     * Negative when the spot is no good (water, lava, trees, someone's blocks). Fills clear with what has to be dug.
+     * How much work a house spot is: blocks to fill under the floor plus blocks to dig out of the room (and, for a
+     * pitched roof, of the roof space with its overhang). Negative when the spot is no good (water, lava, trees,
+     * someone's blocks). Fills clear with what has to be dug.
      */
-    private static double siteCost(ServerLevel lvl, World w, int x1, int z1, int x2, int z2, int y, int height, List<BlockPos> clear) {
+    private static double siteCost(ServerLevel lvl, World w, int x1, int z1, int x2, int z2, int y, int height, int top, boolean overhang,
+                                   List<BlockPos> clear) {
         double fill = 0;
         int dig = 0;
         BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
@@ -343,9 +783,10 @@ final class Plans {
             }
         }
         List<BlockPos> out = new ArrayList<>();
-        for (int h = height; h >= 0; h--) {
-            for (int x = x1; x <= x2; x++) {
-                for (int z = z1; z <= z2; z++) {
+        for (int h = top; h >= 0; h--) {
+            int o = overhang && h >= height - 1 ? 1 : 0;
+            for (int x = x1 - o; x <= x2 + o; x++) {
+                for (int z = z1 - o; z <= z2 + o; z++) {
                     BlockState s = lvl.getBlockState(m.set(x, y + h, z));
                     if (s.isAir()) continue;
                     if (!s.getFluidState().isEmpty()) {
@@ -365,7 +806,8 @@ final class Plans {
                 }
             }
         }
-        if (clear == null && (dig > 80 || fill > (x2 - x1 + 1) * (z2 - z1 + 1) + 20)) return -1;
+        int area = (x2 - x1 + 1) * (z2 - z1 + 1);
+        if (clear == null && (dig > Math.max(80, area) || fill > area + 20)) return -1;
         if (clear != null) clear.addAll(out);
         return fill + dig * 1.5;
     }

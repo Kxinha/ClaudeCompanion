@@ -44,6 +44,9 @@ final class Nav {
         return state;
     }
 
+    /** Blocks it pillared up on or bridged with along paths, so a job can take its scaffolding down afterwards. Cleared by whoever tracks it. */
+    final List<BlockPos> pillared = new java.util.ArrayList<>();
+
     void go(PathSearch.Goal g, boolean allowDig) {
         goal = g;
         dig = allowDig && Config.botDigForPaths;
@@ -298,6 +301,10 @@ final class Nav {
         }
         placeWait = 2;
         noProgress = 0;
+        {
+            pillared.add(cell);
+            if (pillared.size() > 64) pillared.remove(0);
+        }
         return St.WORKING;
     }
 

@@ -17,6 +17,11 @@ abstract class Action {
     final java.util.concurrent.atomic.AtomicBoolean reported = new java.util.concurrent.atomic.AtomicBoolean();
     int ticks;
     private Map<String, Integer> before;
+    /** Watchdog state: ticks without progress, and what it looked like at the last progress. */
+    private int stale;
+    private String lastStatus = "";
+    private int lastInv;
+    private double wx = Double.NaN, wy, wz;
 
     Action(String kind) {
         this.kind = kind;
@@ -40,6 +45,30 @@ abstract class Action {
     /** May the bot stop to eat or fight while doing this. */
     boolean interruptible() {
         return true;
+    }
+
+    /** Fails by itself after a long time without progress. Off for things that wait on purpose (fishing, smelting). */
+    boolean watched() {
+        return !endless();
+    }
+
+    /**
+     * Called once a second while the action runs. Progress is a new status, any inventory change (also tool wear, so
+     * slow digging counts) or walking 2 blocks. True once nothing of that happened for limit ticks.
+     */
+    boolean stalled(ServerPlayer p, int step, int limit) {
+        int inv = Inv.fingerprint(p);
+        String st = status;
+        if (Double.isNaN(wx) || p.distanceToSqr(wx, wy, wz) > 4.0 || inv != lastInv || !st.equals(lastStatus)) {
+            stale = 0;
+            lastInv = inv;
+            lastStatus = st;
+            wx = p.getX();
+            wy = p.getY();
+            wz = p.getZ();
+            return false;
+        }
+        return (stale += step) >= limit;
     }
 
     void cleanup(Bot b, ServerPlayer p) {
