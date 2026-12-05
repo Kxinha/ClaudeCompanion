@@ -23,7 +23,12 @@ import java.util.stream.Stream;
 public final class Quests {
     private Quests() {}
 
-    public record Task(String id, String type, String text, String title, long need) {}
+    /** item is the plain item id of an item task (empty for tags, filters and other task types). */
+    public record Task(String id, String type, String text, String title, long need, String item) {
+        public Task(String id, String type, String text, String title, long need) {
+            this(id, type, text, title, need, "");
+        }
+    }
 
     public static final class Quest {
         public String id, chapter, title = "", subtitle = "", icon = "";
@@ -218,6 +223,12 @@ public final class Quests {
         return q;
     }
 
+    /** The item id of a task or reward item, or empty when it is a filter or tag. */
+    static String plainItem(Object o) {
+        String id = o instanceof Map ? Snbt.str(Snbt.map(o).get("id")) : Snbt.str(o);
+        return id.contains(":") && !id.startsWith("itemfilters:") && !id.startsWith("ftbfiltersystem:") && !id.startsWith("#") ? id : "";
+    }
+
     /** Item, tag filter or smart filter text, without the count. */
     static String itemText(Object o) {
         if (o == null) return "";
@@ -298,7 +309,7 @@ public final class Quests {
         String short_ = !t.isEmpty() ? t : type.equals("item") ? itemText(m.get("item")) : text;
         if (!t.isEmpty() && !type.equals("item")) text = t + " (" + text + ")";
         else if (!t.isEmpty()) text = t + ": " + text;
-        return new Task(id, type, text, short_, Math.max(1, need));
+        return new Task(id, type, text, short_, Math.max(1, need), type.equals("item") ? plainItem(m.get("item")) : "");
     }
 
     private static String reward(Map<String, Object> m, Map<String, String> tables) {

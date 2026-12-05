@@ -28,7 +28,8 @@ public final class BotTools {
     private static final int BLOCK_SECONDS = 45;
 
     public static final Set<String> READ_ONLY_GAME_TOOLS = Set.of("get_inventory", "scan_area", "get_nearby_entities", "get_block",
-            "search_registry", "get_recipes", "list_mods", "get_world_info", "get_advancements", "get_quests", "about_mod", "read_guide", "about_item", "read_config", "study_mod");
+            "search_registry", "get_recipes", "list_mods", "get_world_info", "get_advancements", "get_quests", "about_mod", "read_guide", "about_item", "read_config", "study_mod",
+            "craft_tree", "what_processes", "where_to_find", "next_step", "mod_page");
 
     public static JsonArray list() {
         JsonArray a = new JsonArray();

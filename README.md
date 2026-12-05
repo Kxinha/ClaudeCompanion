@@ -4,6 +4,8 @@ Talk to [Claude Code](https://code.claude.com/docs/en/overview) from the Minecra
 
 Claude becomes your in game guide and servant. It sees where you are, what you carry and what is around you, it knows the recipes and mods of your pack, and it can run any command with operator power. It also keeps the same persistent memory it has in your normal `claude` sessions, so it remembers you between worlds.
 
+Since 1.14.0 it **plans with you**. It works out the whole crafting tree of an item down to raw materials, counting what you carry and what sits in chests near you, says where each raw material comes from (ore heights and biomes, mob drops, chest loot), which machines process an item, what the machine you look at holds and is doing, and gives the next step of a goal or quest one at a time. It can also open the official Modrinth page of an installed mod, matched by its jar.
+
 Since 1.13.0 it **reads mods instead of guessing**. Ask about any item or machine and it reads what the mod itself says (tooltips, descriptions, Create Ponder scenes, JEI info, Patchouli, Modonomicon and AE2 guide pages), the recipes, the quests and how this pack configured it, and tells you where each fact came from. Heracles quest books are read too.
 
 Since 1.12.0 Claude **understands modpacks**. It reads the FTB Quests book with your progress, the in game guide books (Patchouli, AE2 and other markdown guides), what each mod says about itself and what it adds, and the pack's own KubeJS changes, so "what do I do next?" gets an answer from the quests you can do right now.
@@ -172,7 +174,7 @@ The companion's tools:
 | `use_item`, `use_block`, `use_entity`, `container` | Right click on air, blocks and entities, chest deposit and withdraw |
 | `wait`, `set_goal`, `finish_goal`, `set_notes` | Waits for news (up to 50 seconds per call), manages its goal and its own notes |
 
-It can also read the world with `get_inventory`, `scan_area`, `get_nearby_entities`, `get_block`, `search_registry`, `get_recipes`, `list_mods`, `get_world_info` and `get_advancements`, and learn the pack with `get_quests` (its owner's quest progress by default), `about_mod`, `about_item`, `read_config`, `study_mod` and `read_guide`.
+It can also read the world with `get_inventory`, `scan_area`, `get_nearby_entities`, `get_block`, `search_registry`, `get_recipes`, `list_mods`, `get_world_info` and `get_advancements`, and learn the pack with `get_quests` (its owner's quest progress by default), `about_mod`, `about_item`, `read_config`, `study_mod`, `read_guide`, `craft_tree`, `what_processes`, `where_to_find`, `next_step` and `mod_page`.
 
 ## What Claude can do in your world
 
@@ -185,7 +187,7 @@ The mod gives Claude these tools:
 | `get_inventory` | Full inventory with slots, durability and enchantments, optionally the ender chest |
 | `scan_area` | Counts or finds blocks around you (ores, chests, spawners, any mod block) |
 | `get_nearby_entities` | Mobs and other entities nearby, sorted by distance |
-| `get_block` | One block with its state and block entity data (chest contents, machine data) |
+| `get_block` | One block with its state and block entity data (chest contents, machine energy and progress); without coordinates the block you look at |
 | `search_registry` | Finds exact item, block, entity, biome or enchantment ids, including modded ones |
 | `get_recipes` | Recipes loaded in this world, to make an item or that use an item |
 | `list_mods` | Installed mods and versions |
@@ -197,6 +199,11 @@ The mod gives Claude these tools:
 | `about_item` | Everything the pack's files say about one item or block (an id or its English name), each part labeled with its source: tooltips and descriptions, Ponder scenes, JEI info, guide entries, tags, recipes that make and use it, quests and KubeJS lines |
 | `read_config` | A mod's config files as set in this pack (config, world/serverconfig, defaultconfigs): lists them, reads one with its comments, or shows only the settings matching a word |
 | `study_mod` | A full study of one mod from its own files (description, what it says about each item, Ponder scenes, JEI info, guide contents, quests), cached per mod version in `claudecompanion/studies` |
+| `craft_tree` | The crafting tree of an item down to raw materials, using the cheapest route (crafting, then furnaces, then machines), minus what is in your inventory and in chests and machines within 6 blocks, with the steps in order and the stations needed |
+| `what_processes` | Every recipe type and machine that takes an item as input, grouped by machine, with what comes out |
+| `where_to_find` | Where an item comes from in this world's data: the blocks that drop it, the features that place them with their heights and biomes per dimension, mob drops, chest and archaeology loot, loot modifiers and KubeJS loot lines |
+| `next_step` | One next step toward a goal item or the quest you are on, with the reason chain behind it, so Claude guides one step at a time |
+| `mod_page` | The official Modrinth page of an installed mod, matched by the SHA-1 of its jar: summary, links, the installed version's changelog and whether a newer version exists. Needs `allowWeb` |
 
 Outside the game, with the default settings, Claude can also read files, edit its own memory folder and search the web. It cannot run shell commands or edit other files.
 
@@ -221,7 +228,7 @@ The companion bot runs in `<game folder>/claudecompanion/bot` by default, so it 
 | `chatPrefixes` | `@claude,@c` | Chat words that send a message to Claude |
 | `showToolCalls` | `true` | Gray line in chat for every action |
 | `allowedPlayers` | empty | Extra player names or UUIDs allowed to use Claude |
-| `allowWeb` | `true` | Allow WebSearch and WebFetch |
+| `allowWeb` | `true` | Allow WebSearch, WebFetch and `mod_page` |
 | `fullPcAccess` | `false` | **Danger**, see below |
 | `botName` | `Claude` | Default companion name |
 | `botModel` | `sonnet` | Companion model, also `/claude bot model` |
@@ -250,6 +257,8 @@ The companion bot runs in `<game folder>/claudecompanion/bot` by default, so it 
 **What allowed players get.** Operator power over the world through Claude. Only list people you would give `/op`.
 
 **The companion bot** plays in survival and has no command tool at all, so it cannot give items or change the world beyond what a normal player can do. Outside the game it can only edit its own memory folder and use the web. Only you and players in `allowedPlayers` can command it.
+
+**`mod_page`.** It sends only the SHA-1 hash of the mod's jar to the public Modrinth API (no account, no player data), and only when `allowWeb` is on (`botAllowWeb` for the bot).
 
 **The bridge.** The mod listens only on `127.0.0.1` on a random port, protected by a random token that changes every time the world starts. Nothing is exposed to your network.
 
@@ -310,6 +319,8 @@ Version 1.4.0 was tested the same way. In a flooded stone tunnel with iron ore 2
 Version 1.5.0 was tested on Forge 1.20.1. Walking past a crafting table and a furnace put both in its status within seconds, and after it took bread from a chest the chest showed up with what was left inside (12 iron ingots, 3 bread); when the chest was broken it was forgotten. The same failing `place_block` made twice and three times came back with the warning to change the plan. `build` with a `positions` list placed the supported spots and explained the floating one. A zombie standing next to the player was left alone, then killed within seconds of `/claude bot guard`, and `guard` with `on` false turned it off again.
 
 Version 1.6.0 was tested on Forge 1.20.1 too. Two iron ore blocks on the surface showed up in its status with the nearest spot, and a diamond ore buried under the ground did not. With 6 raw beef and 1 bread the warning said to cook it at the furnace it had walked past, with its coordinates. A failed `craft` of an iron pickaxe pointed to the chest it had opened with 9 iron ingots, and a failed bow said string comes from spiders or cobwebs. Guarding, it killed a zombie holding an iron shovel and picked up the shovel and the rotten flesh by itself, without an extra turn, then went back to guarding.
+
+Version 1.14.0 was tested on a Forge 47.4.10 dedicated server for Minecraft 1.20.1 with the All the Mods 9 Expert mods (Mekanism, Create, AE2, Thermal, FTB Quests and the pack's quest book). `where_to_find` gave osmium and diamond ore heights and biomes, the mobs that drop ender pearls, and certus quartz from its cluster blocks. `what_processes` grouped raw iron under 11 machines by their real names (Enrichment Chamber, Crusher, Pulverizer and others). `craft_tree` planned the Steel Casing through the Metallurgic Infuser with its carbon input read from the recipe file, and gave sensible trees for the ME Controller, Mechanical Press, Piston and Torch. `next_step` picked the next quest from the main questline and, for a goal, gave only the first step (raw iron for the Steel Casing) with its chain. `mod_page` found Create, Mekanism and Thermal by jar hash, and 239 of the pack's 348 jars are on Modrinth. With a live player on Forge 1.20.1, `craft_tree` counted the planks and ingots in the inventory and the cobblestone, raw iron and redstone in a nearby chest and furnace, and `get_block` without coordinates read the furnace being looked at (5 raw iron, 3 coal, its cook and burn time); with `allowWeb` off `mod_page` refused. On NeoForge 21.1.268 for 1.21.1, `where_to_find` (trial chamber loot included), `what_processes`, `craft_tree`, `next_step` and `get_block` worked. The Fabric and Forge 1.21.1 builds share this code and were built, not retested.
 
 Version 1.13.0 was tested on a Forge 47.4.10 dedicated server for Minecraft 1.20.1 with Create 6.0.8, Mekanism 10.4.16, Occultism 1.158.0 with Modonomicon, AE2 with GuideME, FTB Quests and the All the Mods 9 Expert quest book and KubeJS scripts. `about_item` gave the Mechanical Press both of its Ponder scenes, its recipe, its Create quest; found the Metallurgic Infuser from its English name with Mekanism's own description and the three KubeJS lines that change it; gave vanilla items like the Furnace their names and recipes; and a vague name like "press" listed the modded matches first. `read_guide` read Occultism's Afrit Miner page from its Modonomicon book. `read_config` listed Mekanism's 8 config files and showed every osmium vein setting with its comments. `study_mod` on Create collected the tooltips of its items, 100+ Ponder scenes, the pack's own Create tips and its 58 quests in about 27 KB, and the second call came from the cache. Heracles 1.1.10 from its official maven loaded a hand written 3 quest book without errors, and `get_quests` showed its groups, tasks, rewards and dependencies. The other loaders share this code and were built, not retested.
 
