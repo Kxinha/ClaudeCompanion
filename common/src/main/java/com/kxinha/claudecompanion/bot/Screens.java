@@ -78,11 +78,19 @@ final class Screens {
                 break;
             }
             ItemStack st = s.getItem();
-            sb.append("\n  ").append(s.index).append(": ").append(st.isEmpty() ? "empty" : st.getCount() + " " + Inv.id(st.getItem()));
+            sb.append("\n  ").append(s.index).append(": ").append(slotText(s));
             if (!st.isEmpty() && !s.mayPickup(p)) sb.append(" (locked)");
         }
-        if (firstInv >= 0) sb.append("\nYour own inventory is slots ").append(firstInv).append(" to ").append(lastInv).append(" of this screen.");
-        if (!m.getCarried().isEmpty()) sb.append("\nOn the cursor: ").append(m.getCarried().getCount()).append(' ').append(Inv.id(m.getCarried().getItem()));
+        if (firstInv >= 0) {
+            sb.append("\nYour own inventory is slots ").append(firstInv).append(" to ").append(lastInv).append(" of this screen. Items with contents or heat there:");
+            int n = 0;
+            for (Slot s : m.slots) {
+                if (!playerSlot(p, s) || s.getItem().isEmpty() || Tfc.itemInfo(s.getItem()).isEmpty()) continue;
+                sb.append(n++ == 0 ? " " : ", ").append(s.index).append(": ").append(slotText(s));
+            }
+            if (n == 0) sb.append(" none");
+        }
+        if (!m.getCarried().isEmpty()) sb.append("\nOn the cursor: ").append(m.getCarried().getCount()).append(' ').append(Inv.id(m.getCarried().getItem())).append(Tfc.itemInfo(m.getCarried()));
         List<Integer> d = data(m);
         if (!d.isEmpty()) sb.append("\nScreen values (progress, heat, fuel and so on, in the mod's own units): ").append(d);
         if (buttonHandler(m) != null) sb.append("\nThis screen has buttons (screen action button with an id).");
@@ -106,6 +114,11 @@ final class Screens {
 
     /** Puts count matching items from the bot's inventory into one slot of the screen, with real cursor clicks. */
     static String put(ServerPlayer p, AbstractContainerMenu m, int target, Predicate<ItemStack> what, int count) {
+        return put(p, m, target, what, count, what);
+    }
+
+    /** landed tells what counts as ours once in the slot, for items that change right away (a mold starts filling). */
+    static String put(ServerPlayer p, AbstractContainerMenu m, int target, Predicate<ItemStack> what, int count, Predicate<ItemStack> landed) {
         if (target < 0 || target >= m.slots.size()) return "Failed: no slot " + target + " on this screen (0 to " + (m.slots.size() - 1) + ")";
         Slot dst = m.slots.get(target);
         int moved = 0;
@@ -128,7 +141,7 @@ final class Screens {
             else for (int i = 0; i < want && !m.getCarried().isEmpty(); i++) click(p, m, target, 1, ClickType.PICKUP);
             int now = dst.getItem().getCount();
             int got = wasEmpty ? now : now - before;
-            if (!dst.getItem().isEmpty() && !what.test(dst.getItem())) got = 0; // swapped with something else
+            if (!dst.getItem().isEmpty() && !landed.test(dst.getItem())) got = 0; // swapped with something else
             if (!m.getCarried().isEmpty()) click(p, m, src.index, 0, ClickType.PICKUP);
             if (!m.getCarried().isEmpty()) Inv.give(p, m.getCarried().copy());
             m.setCarried(ItemStack.EMPTY);
@@ -174,7 +187,19 @@ final class Screens {
     }
 
     static String slotText(Slot s) {
-        return s.getItem().isEmpty() ? "empty" : s.getItem().getCount() + " " + Inv.id(s.getItem().getItem());
+        return s.getItem().isEmpty() ? "empty" : s.getItem().getCount() + " " + Inv.id(s.getItem().getItem()) + Tfc.itemInfo(s.getItem());
+    }
+
+    /** Right clicks a held item in the air (TFC vessels, bags, molten vessel casting) and describes the screen it opens. */
+    static Object openItem(ServerPlayer p, Predicate<ItemStack> item) {
+        if (open(p) != null) p.closeContainer();
+        if (!Inv.hold(p, item)) return "Failed: I do not have that item";
+        ItemStack held = p.getMainHandItem();
+        String name = Inv.id(held.getItem()) + Tfc.itemInfo(held);
+        p.gameMode.useItem(p, p.serverLevel(), held, net.minecraft.world.InteractionHand.MAIN_HAND);
+        AbstractContainerMenu m = open(p);
+        if (m == null) return "Failed: using " + name + " opened no screen" + (p.isUsingItem() ? " (it started being used instead, like food or a bow)" : name.contains("olid") ? ". Solid metal in a TFC vessel or mold has to be melted again first (pit kiln or forge)" : "");
+        return describe(p, m) + "\nUse screen with action put, take, click or button, and close when done.";
     }
 
     /** Walks to a block, right clicks it (empty hand unless an item is given) and describes the screen it opens. */

@@ -356,6 +356,7 @@ public final class Bot {
 
         if (breathe(p, a)) return;
         if (tickCount % 20 == 0 && Config.botAutoTorch) autoTorch(p);
+        if (tickCount % 20 == 10) Tfc.autoTongs(p);
         if (tickCount % 100 == 50) scanPlaces(p);
         if (lootAfter != 0 && tickCount >= lootAfter && fightTarget == null && reflexEat == null) {
             // Picks up what the mob it just killed dropped, quietly, like a player would. Any real action replaces it.
@@ -1357,7 +1358,7 @@ public final class Bot {
             if (s.isEmpty()) continue;
             String id = Inv.id(s.getItem()).replace("minecraft:", "");
             if (s.isDamageableItem() && s.getMaxDamage() > 0) tools.add(id + " " + (s.getMaxDamage() - s.getDamageValue()) + "/" + s.getMaxDamage());
-            else n.merge(id, s.getCount(), Integer::sum);
+            else n.merge(id + Tfc.itemInfo(s), s.getCount(), Integer::sum); // molds and vessels show their metal, hot items their heat
         }
         List<String> worn = new ArrayList<>();
         for (ItemStack s : p.getArmorSlots()) if (!s.isEmpty()) worn.add(Inv.id(s.getItem()).replace("minecraft:", ""));
@@ -1368,7 +1369,7 @@ public final class Bot {
         for (var e : n.entrySet()) b.append(k++ > 0 ? ", " : "").append(e.getValue()).append(' ').append(e.getKey());
         for (String t : tools) b.append(k++ > 0 ? ", " : "").append(t);
         b.append(". Wearing ").append(worn.isEmpty() ? "no armor" : String.join(", ", worn));
-        if (!off.isEmpty()) b.append(", off hand ").append(Inv.id(off.getItem()).replace("minecraft:", ""));
+        if (!off.isEmpty()) b.append(", off hand ").append(Inv.id(off.getItem()).replace("minecraft:", "")).append(Tfc.itemInfo(off));
         return b.append(".]").toString();
     }
 
