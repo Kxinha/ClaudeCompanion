@@ -59,9 +59,85 @@ final class Tfc {
     private static Object call(Object o, String name, Object... args) throws ReflectiveOperationException {
         for (Method m : o.getClass().getMethods()) {
             if (!m.getName().equals(name) || m.getParameterCount() != args.length) continue;
+            // Public methods of a package private class (TFC's VesselCapability) are only callable through a public type.
+            if (!java.lang.reflect.Modifier.isPublic(m.getDeclaringClass().getModifiers())) m = publicVersion(o.getClass(), m);
             return m.invoke(o, args);
         }
         throw new NoSuchMethodException(o.getClass().getName() + "." + name);
+    }
+
+    private static Method publicVersion(Class<?> c, Method m) {
+        for (Class<?> k = c; k != null; k = k.getSuperclass()) {
+            if (java.lang.reflect.Modifier.isPublic(k.getModifiers())) {
+                try {
+                    return k.getMethod(m.getName(), m.getParameterTypes());
+                } catch (NoSuchMethodException e) {
+                    // not here
+                }
+            }
+            for (Class<?> i : k.getInterfaces()) {
+                Method x = publicVersion(i, m);
+                if (x != m) return x;
+            }
+        }
+        if (m.trySetAccessible()) return m;
+        return m;
+    }
+
+    // Item details: heat and liquid metal
+
+    private static Method heatGet, moldGet;
+    private static boolean itemInfoBroken;
+
+    /**
+     * " (Molten: 144 mB Copper, 1100°C, can work)" for hot items, molds and vessels, or "" for anything plain.
+     * Molds and vessels use TFC's own tooltip text, which also says what a vessel's ores will alloy into.
+     */
+    static String itemInfo(ItemStack s) {
+        if (s.isEmpty() || itemInfoBroken || !loaded()) return "";
+        StringBuilder sb = new StringBuilder();
+        try {
+            if (heatGet == null) {
+                heatGet = Class.forName("net.dries007.tfc.common.capabilities.heat.HeatCapability").getMethod("get", ItemStack.class);
+                moldGet = Class.forName("net.dries007.tfc.common.capabilities.MoldLike").getMethod("get", ItemStack.class);
+            }
+            Object mold = moldGet.invoke(null, s);
+            if (mold != null) {
+                List<net.minecraft.network.chat.Component> lines = new ArrayList<>();
+                try {
+                    call(mold, "addTooltipInfo", s, lines);
+                } catch (NoSuchMethodException e) {
+                    // molds without tooltip text: fluid below
+                }
+                for (var c : lines) {
+                    String t = c.getString().trim();
+                    if (!t.isEmpty()) sb.append(sb.length() > 0 ? "; " : "").append(t);
+                }
+                if (sb.length() == 0) {
+                    Object fs = call(mold, "getFluidInTank", 0);
+                    int mb = (Integer) call(fs, "getAmount");
+                    if (mb > 0) sb.append(mb).append(" mB ").append(BuiltInRegistries.FLUID.getKey((net.minecraft.world.level.material.Fluid) call(fs, "getFluid")))
+                            .append((Boolean) call(mold, "isMolten") ? " molten" : " solid");
+                }
+            }
+            Object heat = heatGet.invoke(null, s);
+            if (heat != null) {
+                float t = (Float) call(heat, "getTemperature");
+                if (t >= 1) {
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append(Math.round(t)).append("°C");
+                    // Only metals have working and welding temperatures; pottery and tools report 0 and would always "can weld".
+                    if ((Float) call(heat, "getWeldingTemperature") > 0 && (Boolean) call(heat, "canWeld")) sb.append(", can weld");
+                    else if ((Float) call(heat, "getWorkingTemperature") > 0 && (Boolean) call(heat, "canWork")) sb.append(", can work");
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            itemInfoBroken = true;
+            com.kxinha.claudecompanion.ClaudeCompanion.LOG.warn("TFC item info unavailable: {}", e.toString());
+        }
+        String out = sb.toString().replace('\n', ' ');
+        if (out.length() > 200) out = out.substring(0, 200) + "...";
+        return out.isEmpty() ? "" : " (" + out + ")";
     }
 
     // Body temperature (TFC Ambiental, bundled in TFG)
@@ -590,6 +666,17 @@ final class Tfc {
         }
     }
 
+    /** An unlit pit kiln within reach that still wants straw or logs. */
+    static BlockPos unfinishedKiln(ServerPlayer p) {
+        BlockPos me = p.blockPosition(), best = null;
+        for (BlockPos q : BlockPos.betweenClosed(me.offset(-4, -3, -4), me.offset(4, 3, 4))) {
+            int st = kilnStage(p.serverLevel().getBlockState(q));
+            if (st < 0 || st >= 15 || Body.eyeDist(p, q) > 4.5) continue;
+            if (best == null || q.distSqr(me) < best.distSqr(me)) best = q.immutable();
+        }
+        return best;
+    }
+
     /** Pit kiln stage 0..16, 17 is lit (TFC PitKilnBlock.STAGE / LIT), or -1 when it is no pit kiln. */
     static int kilnStage(BlockState s) {
         if (!Inv.id(s.getBlock()).equals("tfc:pit_kiln")) return -1;
@@ -608,7 +695,8 @@ final class Tfc {
     }
 
     static final Predicate<ItemStack> STRAW = s -> !s.isEmpty() && (Inv.id(s.getItem()).endsWith(":straw") || tag("tfc:pit_kiln_straw").test(s));
-    static final Predicate<ItemStack> KILN_LOG = s -> tag("tfc:pit_kiln_logs").test(s) || LOG.test(s);
+    // Straw is in some log tags of the pack, so it is ruled out here or the kiln gets straw where it wants logs.
+    static final Predicate<ItemStack> KILN_LOG = s -> (tag("tfc:pit_kiln_logs").test(s) || LOG.test(s)) && !STRAW.test(s);
     static final Predicate<ItemStack> UNFIRED = s -> !s.isEmpty() && Inv.id(s.getItem()).contains("unfired");
 
     /**
@@ -620,6 +708,7 @@ final class Tfc {
         private BlockPos hole;
         private int phase, placed, straw, logs, tries, useStart = -1;
         private String skipped = "";
+        private boolean resume;
 
         PitKiln(Predicate<ItemStack> what) {
             super("pit_kiln");
@@ -636,7 +725,12 @@ final class Tfc {
             ServerLevel lvl = p.serverLevel();
             switch (phase) {
                 case 0 -> {
-                    int items = Inv.count(p, what);
+                    if (hole == null) {
+                        // A kiln left half built (out of straw or logs, or interrupted) is finished instead of starting over.
+                        hole = unfinishedKiln(p);
+                        resume = hole != null;
+                    }
+                    int items = resume ? 1 : Inv.count(p, what);
                     if (items == 0) {
                         fail("nothing unfired to put in the kiln (knap clay into a jug, vessel or mold first)");
                         return;
@@ -669,6 +763,11 @@ final class Tfc {
                         if (nst != Nav.St.ARRIVED || Body.eyeDist(p, hole) > 4.5) return;
                     }
                     b.nav.stop(p);
+                    if (resume) {
+                        phase = 2;
+                        status = "finishing the pit kiln at " + Actions.fmt(hole);
+                        return;
+                    }
                     if (p.blockPosition().equals(hole.above()) || p.blockPosition().equals(hole)) {
                         fail("I am standing on the pit kiln spot at " + Actions.fmt(hole) + ", step aside and try again");
                         return;
@@ -731,7 +830,7 @@ final class Tfc {
                     BlockState s = lvl.getBlockState(hole);
                     if (kilnStage(s) == 17 || Inv.id(s.getBlock()).equals("tfc:pit_kiln") && s.getProperties().stream().anyMatch(pr -> pr.getName().equals("lit") && (Boolean) s.getValue(pr))) {
                         p.releaseUsingItem();
-                        ok("pit kiln lit at " + Actions.fmt(hole) + " with " + placed + " items" + (skipped.isEmpty() ? "" : " (TFC refused " + skipped + ")") + ". It burns for about 8 in game hours (7 real minutes); "
+                        ok("pit kiln lit at " + Actions.fmt(hole) + (resume ? " (finished the half built one there)" : " with " + placed + " items") + (skipped.isEmpty() ? "" : " (TFC refused " + skipped + ")") + ". It burns for about 8 in game hours (7 real minutes); "
                                 + "then use_block on it with item \"none\" (empty hand) to take the fired items, one per click. Do something else meanwhile");
                         return;
                     }
@@ -747,7 +846,7 @@ final class Tfc {
                     boolean lit = startFire(p, hole, Direction.UP, p.getMainHandItem());
                     if (lit) {
                         BotCompat.wearHeld(p);
-                        ok("pit kiln lit at " + Actions.fmt(hole) + " with " + placed + " items" + (skipped.isEmpty() ? "" : " (TFC refused " + skipped + ")")
+                        ok("pit kiln lit at " + Actions.fmt(hole) + (resume ? " (finished the half built one there)" : " with " + placed + " items") + (skipped.isEmpty() ? "" : " (TFC refused " + skipped + ")")
                                 + ". It burns for about 8 in game hours (7 real minutes); then use_block on it with item \"none\" (empty hand) to take the fired items, one per click. Do something else meanwhile");
                         return;
                     }
@@ -801,7 +900,12 @@ final class Tfc {
 
     /** The firepit block entity's ItemStackHandler, or null. */
     static Object firepitInventory(net.minecraft.world.level.block.entity.BlockEntity be) {
-        if (be == null || !be.getClass().getSimpleName().contains("Firepit")) return null;
+        return beInventory(be, "Firepit");
+    }
+
+    /** The ItemStackHandler of a TFC InventoryBlockEntity whose class name contains kind, or null. */
+    static Object beInventory(net.minecraft.world.level.block.entity.BlockEntity be, String kind) {
+        if (be == null || !be.getClass().getSimpleName().contains(kind)) return null;
         for (Class<?> c = be.getClass(); c != null; c = c.getSuperclass()) {
             try {
                 var fld = c.getDeclaredField("inventory");
@@ -827,7 +931,7 @@ final class Tfc {
     /** Inserts and returns what did not fit. */
     static ItemStack insert(Object inv, int i, ItemStack st) {
         try {
-            return (ItemStack) inv.getClass().getMethod("insertItem", int.class, ItemStack.class, boolean.class).invoke(inv, i, st, false);
+            return (ItemStack) call(inv, "insertItem", i, st, false);
         } catch (ReflectiveOperationException | RuntimeException e) {
             return st;
         }
@@ -835,7 +939,7 @@ final class Tfc {
 
     static ItemStack extract(Object inv, int i) {
         try {
-            return (ItemStack) inv.getClass().getMethod("extractItem", int.class, int.class, boolean.class).invoke(inv, i, 64, false);
+            return (ItemStack) call(inv, "extractItem", i, 64, false);
         } catch (ReflectiveOperationException | RuntimeException e) {
             return ItemStack.EMPTY;
         }
@@ -862,6 +966,1020 @@ final class Tfc {
             if (slash < 0 || k.substring(slash + 1).startsWith("cooked_")) return false;
             return item(k.substring(0, slash + 1) + "cooked_" + k.substring(slash + 1)) != null;
         });
+    }
+
+    // Casting: molten vessel into molds
+
+    private static Method heatTemp;
+
+    static float temperature(ItemStack s) {
+        if (s.isEmpty() || !loaded()) return 0;
+        try {
+            if (heatTemp == null) heatTemp = Class.forName("net.dries007.tfc.common.capabilities.heat.HeatCapability").getMethod("getTemperature", ItemStack.class);
+            return (Float) heatTemp.invoke(null, s);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * TFG's HotOrNot throws items above 500°C out of the inventory unless tongs are in the offhand, and they land in
+     * whatever fire is near. Called once a second: puts tongs in the offhand while it carries something hot, and keeps
+     * them there when the offhand is free anyway, since a kiln or forge hands out hot items before the next check.
+     */
+    static void autoTongs(ServerPlayer p) {
+        if (!loaded() || TONGS.test(p.getOffhandItem())) return;
+        boolean hot = p.getOffhandItem().isEmpty();
+        for (int i = 0; i < 36 && !hot; i++) hot = temperature(p.getInventory().getItem(i)) >= 300;
+        if (!hot) return;
+        int t = Inv.find(p, TONGS);
+        if (t < 0) return;
+        ItemStack off = p.getOffhandItem().copy();
+        p.setItemInHand(InteractionHand.OFF_HAND, p.getInventory().getItem(t).copy());
+        p.getInventory().setItem(t, off);
+    }
+
+    private static Method vesselGet;
+
+    /** TFC MoldLike capability of a mold or vessel, or null. */
+    static Object moldLike(ItemStack s) {
+        if (s.isEmpty() || !loaded()) return null;
+        try {
+            if (moldGet == null) moldGet = Class.forName("net.dries007.tfc.common.capabilities.MoldLike").getMethod("get", ItemStack.class);
+            return moldGet.invoke(null, s);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    static boolean isVessel(ItemStack s) {
+        if (s.isEmpty() || !loaded()) return false;
+        try {
+            if (vesselGet == null) vesselGet = Class.forName("net.dries007.tfc.common.capabilities.VesselLike").getMethod("get", ItemStack.class);
+            return vesselGet.invoke(null, s) != null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    static boolean molten(ItemStack s) {
+        Object m = moldLike(s);
+        try {
+            return m != null && (Boolean) call(m, "isMolten");
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** {mB inside, capacity} of a mold or vessel, or null. */
+    static int[] fill(ItemStack s) {
+        Object m = moldLike(s);
+        if (m == null) return null;
+        try {
+            return new int[] {(Integer) call(call(m, "getFluidInTank", 0), "getAmount"), (Integer) call(m, "getTankCapacity", 0)};
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Takes the metal out of every full, solid mold with the 2x2 crafting grid of the inventory, like a player putting the
+     * mold in the grid (TFC's casting recipe gives the item and usually the mold back).
+     */
+    static String extractMolds(ServerPlayer p) {
+        AbstractContainerMenu m = p.inventoryMenu;
+        if (Screens.open(p) != null) p.closeContainer();
+        List<String> got = new ArrayList<>(), skipped = new ArrayList<>();
+        for (int guard = 0; guard < 36; guard++) {
+            ItemStack mold = null;
+            for (int i = 0; i < 36 && mold == null; i++) {
+                ItemStack x = p.getInventory().getItem(i);
+                int[] f = isVessel(x) ? null : fill(x);
+                if (f == null || f[0] == 0) continue;
+                if (f[0] < f[1] || molten(x)) {
+                    String why = Inv.id(x.getItem()) + itemInfo(x);
+                    if (!skipped.contains(why)) skipped.add(why);
+                    continue;
+                }
+                mold = x;
+            }
+            if (mold == null) break;
+            ItemStack target = mold;
+            String r = Screens.put(p, m, 1, x -> x == target, 1, x -> true);
+            if (r.startsWith("Failed")) {
+                skipped.add(Inv.id(target.getItem()) + " (" + r.substring(8) + ")");
+                break;
+            }
+            BotCompat.fillCraftResult(p, m);
+            ItemStack res = m.slots.get(0).getItem();
+            if (res.isEmpty()) {
+                skipped.add(Inv.id(target.getItem()) + itemInfo(m.slots.get(1).getItem()) + " (no casting recipe gave anything)");
+                Screens.take(p, m, 1);
+                break;
+            }
+            got.add(res.getCount() + " " + Inv.id(res.getItem()));
+            Screens.take(p, m, 0);
+            for (int i = 1; i <= 4; i++) if (!m.slots.get(i).getItem().isEmpty()) Screens.take(p, m, i);
+        }
+        m.broadcastChanges();
+        if (got.isEmpty()) return "Failed: no full, solid mold to empty" + (skipped.isEmpty() ? "" : ". Not ready: " + String.join("; ", skipped)
+                + ". A mold that is not full stays a mold; melt more of the same metal and cast into it again, or wait until it is Solid");
+        return "Took out " + String.join(", ", got) + (skipped.isEmpty() ? "" : ". Left as they are: " + String.join("; ", skipped)) + ".";
+    }
+
+    static final Predicate<ItemStack> TONGS = s -> !s.isEmpty() && Inv.id(s.getItem()).contains("tongs");
+    /** TFC only gives a single mold its fluid capability, so a stack of molds counts as empty ones. */
+    static final Predicate<ItemStack> EMPTY_MOLD = s -> {
+        if (s.isEmpty() || isVessel(s) || Inv.id(s.getItem()).contains("unfired")) return false;
+        int[] f = fill(s);
+        return f != null ? f[0] == 0 : s.getCount() > 1 && Inv.id(s.getItem()).contains("mold");
+    };
+    /** Empty or partly filled: TFC tops a mold up with the same metal. */
+    static final Predicate<ItemStack> OPEN_MOLD = s -> {
+        if (EMPTY_MOLD.test(s)) return true;
+        int[] f = isVessel(s) ? null : fill(s);
+        return f != null && f[0] < f[1] && !Inv.id(s.getItem()).contains("unfired");
+    };
+
+    /**
+     * Pours a molten vessel into empty fired molds through TFC's casting screen, one mold at a time, waiting until each
+     * is full or the vessel cools. Tongs in the offhand (HotOrNot) when it has some.
+     */
+    static final class Cast extends Action {
+        private final Predicate<ItemStack> molds;
+        private final int max;
+        private int done, wait, phase;
+        private final List<String> report = new ArrayList<>();
+        private final java.util.Set<ItemStack> refused = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        private int lastFill = -1;
+
+        private Predicate<ItemStack> usable() {
+            return molds.and(OPEN_MOLD).and(x -> !refused.contains(x));
+        }
+
+        Cast(Predicate<ItemStack> molds, int max) {
+            super("cast");
+            this.molds = molds;
+            this.max = max;
+        }
+
+        @Override
+        boolean interruptible() {
+            return false;
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (Screens.open(p) != null) p.closeContainer();
+        }
+
+        private void finish(ServerPlayer p, String why) {
+            if (Screens.open(p) != null) p.closeContainer();
+            int vi = Inv.find(p, Tfc::isVessel);
+            String left = vi < 0 ? "" : " Vessel now: " + Inv.id(p.getInventory().getItem(vi).getItem()) + itemInfo(p.getInventory().getItem(vi)) + ".";
+            if (done == 0) fail(why + "." + left);
+            else ok("cast " + done + " mold(s): " + String.join("; ", report) + ". " + why + "." + left
+                    + (TONGS.test(p.getOffhandItem()) ? "" : " I have no tongs: TFG throws items above 500°C out of the inventory, craft tfchotornot:tongs/wood (2 sticks and a knife) before handling hot metal.")
+                    + " Let the molds cool until Solid, then cast with extract true to take the metal out.");
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            switch (phase) {
+                case 0 -> {
+                    if (Inv.count(p, usable()) == 0) {
+                        fail("no empty (or partly filled) fired mold. Knap clay into a mold (ingot, axe head, pickaxe head...) and fire it in a pit_kiln first");
+                        return;
+                    }
+                    if (Inv.find(p, s -> isVessel(s) && molten(s)) < 0) {
+                        int vi = Inv.find(p, Tfc::isVessel);
+                        fail(vi < 0 ? "no vessel. Fill a fired tfc:ceramic/vessel with ore (screen open with the vessel as item), then melt it in a pit_kiln"
+                                : "the vessel is not molten" + itemInfo(p.getInventory().getItem(vi)) + ". Melt it in a pit_kiln (or a forge) first, then cast right after taking it out");
+                        return;
+                    }
+                    autoTongs(p);
+                    Object r = Screens.openItem(p, s -> isVessel(s) && molten(s));
+                    if (r instanceof String str && str.startsWith("Failed")) {
+                        fail(str.substring(8));
+                        return;
+                    }
+                    phase = 1;
+                }
+                case 1 -> {
+                    AbstractContainerMenu m = Screens.open(p);
+                    if (m == null || m.slots.isEmpty()) {
+                        finish(p, "the casting screen closed");
+                        return;
+                    }
+                    var slot = m.slots.get(0);
+                    if (slot.getItem().isEmpty()) {
+                        if (done >= max || Inv.count(p, usable()) == 0) {
+                            finish(p, done >= max ? "done" : "no more empty molds");
+                            return;
+                        }
+                        if (!molten(p.getMainHandItem())) {
+                            finish(p, "the vessel cooled down or ran empty");
+                            return;
+                        }
+                        // Empty molds last, so half filled ones get finished first.
+                        Predicate<ItemStack> pick = Inv.count(p, usable().and(EMPTY_MOLD.negate())) > 0 ? usable().and(EMPTY_MOLD.negate()) : usable();
+                        String r = Screens.put(p, m, 0, pick, 1, x -> fill(x) != null);
+                        lastFill = -1;
+                        if (r.startsWith("Failed")) {
+                            finish(p, "the casting slot did not take the mold (" + r.substring(8) + ")");
+                            return;
+                        }
+                        wait = 0;
+                        status = "pouring into mold " + (done + 1);
+                        return;
+                    }
+                    int[] f = fill(slot.getItem());
+                    boolean full = f != null && f[0] >= f[1];
+                    if (f != null && wait % 40 == 39) {
+                        if (f[0] == lastFill) {
+                            // Another metal already in it, or the wrong mold for this metal: give it back and use another.
+                            ItemStack back = slot.getItem();
+                            refused.add(back);
+                            Screens.take(p, m, 0);
+                            for (int i = 0; i < 36; i++) if (BotCompat.sameStack(p.getInventory().getItem(i), back)) refused.add(p.getInventory().getItem(i));
+                            wait = 0;
+                            return;
+                        }
+                        lastFill = f[0];
+                    }
+                    if (!full && molten(p.getMainHandItem()) && ++wait < 400) {
+                        if (f != null) status = "pouring " + f[0] + "/" + f[1] + " mB";
+                        return;
+                    }
+                    String what = Inv.id(slot.getItem().getItem()) + itemInfo(slot.getItem());
+                    Screens.take(p, m, 0);
+                    report.add(what);
+                    done++;
+                    if (!full) {
+                        finish(p, "the vessel ran out or cooled before the last mold was full");
+                    }
+                }
+                default -> { }
+            }
+        }
+    }
+
+
+
+    // Charcoal pit and charcoal forge
+
+    static final Predicate<ItemStack> CHARCOAL = s -> !s.isEmpty() && Inv.id(s.getItem()).equals("minecraft:charcoal");
+    static final Predicate<ItemStack> COVER = s -> !s.isEmpty() && s.getItem() instanceof net.minecraft.world.item.BlockItem bi
+            && (Inv.id(bi).contains("dirt") || Inv.id(bi).contains("/grass/") || Inv.id(bi).contains("clay") && !Inv.id(bi).contains("ceramic"));
+
+    static boolean insulation(BlockState s) {
+        return s.is(TagKey.create(net.minecraft.core.registries.Registries.BLOCK, ResourceLocation.tryParse("tfc:forge_insulation")));
+    }
+
+    static final Predicate<ItemStack> INSULATION = s -> !s.isEmpty() && s.getItem() instanceof net.minecraft.world.item.BlockItem bi
+            && insulation(bi.getBlock().defaultBlockState()) && !(bi.getBlock() instanceof net.minecraft.world.level.block.FallingBlock);
+
+    /** A charcoal pile walled in by forge insulation below and on 4 sides: a forge waiting to be lit, not a pit to dig out. */
+    static boolean forgeShell(ServerLevel lvl, BlockPos q) {
+        if (!insulation(lvl.getBlockState(q.below()))) return false;
+        for (Direction d : Direction.Plane.HORIZONTAL) if (!insulation(lvl.getBlockState(q.relative(d)))) return false;
+        return true;
+    }
+
+    static int layers(BlockState s) {
+        for (var prop : s.getProperties()) if (prop.getName().equals("layers")) return (Integer) s.getValue(prop);
+        return 0;
+    }
+
+    /** Walking and firestarter lighting shared by the charcoal pit and the forge. */
+    abstract static class Build extends Action {
+        BlockPos spot;
+        int phase, useStart = -1, tries;
+
+        Build(String kind) {
+            super(kind);
+        }
+
+        @Override
+        boolean interruptible() {
+            return false;
+        }
+
+        /** True once within reach of spot. */
+        boolean walk(Bot b, ServerPlayer p) {
+            if (Body.eyeDist(p, spot) <= 4.0) {
+                b.nav.stop(p);
+                return true;
+            }
+            if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.reach(new World(p.serverLevel()), spot, 3.0), true);
+            Nav.St st = b.nav.tick(p);
+            if (st == Nav.St.FAILED) fail("could not reach " + Actions.fmt(spot) + " (" + b.nav.error + ")");
+            return false;
+        }
+
+        /** Holds the firestarter 40 ticks like a player, then lights target. True when lit; fails itself after 4 tries. */
+        boolean light(ServerPlayer p, BlockPos target, java.util.function.BooleanSupplier isLit) {
+            if (isLit.getAsBoolean()) return true;
+            if (!Inv.hold(p, FIRESTARTER)) {
+                Item fs = item("tfc:firestarter");
+                if (fs == null || BotCompat.craft(p, fs, 1, false).made() == 0 || !Inv.hold(p, FIRESTARTER)) {
+                    fail("no firestarter (2 sticks) to light it");
+                    return false;
+                }
+            }
+            Body.lookAt(p, new Vec3(target.getX() + 0.5, target.getY() + 1.0, target.getZ() + 0.5));
+            if (useStart < 0) useStart = ticks;
+            if (ticks % 5 == 0) p.swing(InteractionHand.MAIN_HAND, true);
+            if (ticks - useStart < 40) return false;
+            useStart = ticks;
+            if (startFire(p, target, Direction.UP, p.getMainHandItem())) BotCompat.wearHeld(p);
+            if (isLit.getAsBoolean()) return true;
+            if (++tries > 3) fail("it would not light at " + Actions.fmt(target));
+            return false;
+        }
+
+        /** Breaks pos if needed and places an item matching what there. */
+        String putBlock(ServerPlayer p, BlockPos pos, Predicate<ItemStack> what) {
+            ServerLevel lvl = p.serverLevel();
+            BlockState st = lvl.getBlockState(pos);
+            if (!st.canBeReplaced()) {
+                Body.lookAt(p, Vec3.atCenterOf(pos));
+                int t = Inv.bestTool(p, st);
+                if (t >= 0) Inv.select(p, t);
+                p.gameMode.destroyBlock(pos);
+                if (!lvl.getBlockState(pos).canBeReplaced()) return "could not clear " + Inv.id(st.getBlock()) + " at " + Actions.fmt(pos);
+            }
+            if (!Inv.hold(p, what)) return "ran out of blocks";
+            String r = Body.place(p, pos);
+            return r == null || r.isEmpty() || lvl.getBlockState(pos).getBlock() != net.minecraft.world.level.block.Blocks.AIR && !lvl.getBlockState(pos).canBeReplaced() ? null : r;
+        }
+    }
+
+    /** A one log pile charcoal pit like the Field Guide: logs in a 1x1 hole, lit, covered with dirt. Charcoal after 18 in game hours. */
+    static final class CharcoalPit extends Build {
+        CharcoalPit() {
+            super("charcoal_pit");
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            switch (phase) {
+                case 0 -> {
+                    if (spot == null) {
+                        // A finished pit nearby is emptied first: each break takes one layer, one charcoal.
+                        BlockPos me = p.blockPosition();
+                        for (BlockPos q : BlockPos.betweenClosed(me.offset(-8, -4, -8), me.offset(8, 4, 8))) {
+                            if (Inv.id(lvl.getBlockState(q).getBlock()).equals("tfc:charcoal_pile") && !forgeShell(lvl, q) && (spot == null || q.distSqr(me) < spot.distSqr(me))) spot = q.immutable();
+                        }
+                        if (spot != null) {
+                            phase = 10;
+                            status = "digging out the charcoal at " + Actions.fmt(spot);
+                            return;
+                        }
+                        if (Inv.count(p, KILN_LOG) < 4) {
+                            fail("a charcoal pit needs logs (4 to 16, more logs = more charcoal); I have " + Inv.count(p, KILN_LOG));
+                            return;
+                        }
+                        if (Inv.count(p, COVER) == 0 && Inv.count(p, INSULATION) == 0) {
+                            fail("I need a dirt block (or stone, cobble, bricks) to cover the pit; dig one up first");
+                            return;
+                        }
+                        spot = PitKiln.findHole(p);
+                        if (spot == null) {
+                            fail("no spot within 8 blocks for a 1x1 hole with solid sides and floor. Go to flat ground");
+                            return;
+                        }
+                    }
+                    if (!walk(b, p)) return;
+                    if (p.blockPosition().equals(spot.above()) || p.blockPosition().equals(spot)) {
+                        fail("I am standing on the pit spot " + Actions.fmt(spot) + ", step aside and try again");
+                        return;
+                    }
+                    if (!lvl.getBlockState(spot).isAir()) {
+                        Body.lookAt(p, Vec3.atCenterOf(spot));
+                        p.gameMode.destroyBlock(spot);
+                    }
+                    phase = 1;
+                    status = "placing a log pile at " + Actions.fmt(spot);
+                }
+                case 1 -> {
+                    if (!Inv.hold(p, KILN_LOG)) {
+                        fail("ran out of logs");
+                        return;
+                    }
+                    if (!Inv.id(lvl.getBlockState(spot).getBlock()).equals("tfc:log_pile")) {
+                        Body.useOn(p, spot.below(), Direction.UP, true);
+                        if (!Inv.id(lvl.getBlockState(spot).getBlock()).equals("tfc:log_pile")) {
+                            if (++tries > 3) fail("TFC did not make a log pile at " + Actions.fmt(spot) + " (sneak right click with a log on the floor of the hole)");
+                            return;
+                        }
+                    }
+                    Object inv = beInventory(lvl.getBlockEntity(spot), "LogPile");
+                    for (int i = 0; i < 4 && inv != null; i++) {
+                        while (Inv.count(p, KILN_LOG) > 0) {
+                            ItemStack one = Inv.take(p, KILN_LOG, 1).get(0);
+                            ItemStack back = insert(inv, i, one);
+                            if (!back.isEmpty()) {
+                                Inv.give(p, back);
+                                break;
+                            }
+                        }
+                    }
+                    tries = 0;
+                    phase = 2;
+                    status = "lighting the log pile";
+                }
+                case 2 -> {
+                    if (!light(p, spot, () -> Inv.id(lvl.getBlockState(spot).getBlock()).contains("burning_log_pile"))) return;
+                    phase = 3;
+                }
+                case 3 -> {
+                    Predicate<ItemStack> cover = Inv.count(p, COVER) > 0 ? COVER : INSULATION;
+                    String r = putBlock(p, spot.above(), cover);
+                    if (r != null) {
+                        fail("lit the pile at " + Actions.fmt(spot) + " but could not cover it (" + r + "). Cover the top with dirt NOW or the logs burn away");
+                        return;
+                    }
+                    ok("charcoal pit burning at " + Actions.fmt(spot) + ", covered with " + Inv.id(lvl.getBlockState(spot.above()).getBlock())
+                            + ". After about 18 in game hours (15 real minutes) it turns into a tfc:charcoal_pile: call charcoal_pit again near it to dig the charcoal out");
+                }
+                case 10 -> {
+                    if (!walk(b, p)) return;
+                    if (ticks % 4 != 0) return;
+                    BlockPos top = spot.above();
+                    BlockState ts = lvl.getBlockState(top);
+                    if (!ts.isAir() && !Inv.id(ts.getBlock()).equals("tfc:charcoal_pile") && ts.getDestroySpeed(lvl, top) >= 0 && ts.getDestroySpeed(lvl, top) <= 2.5) {
+                        Body.lookAt(p, Vec3.atCenterOf(top));
+                        p.gameMode.destroyBlock(top);
+                        return;
+                    }
+                    if (Inv.id(lvl.getBlockState(spot).getBlock()).equals("tfc:charcoal_pile")) {
+                        if (++tries > 40) {
+                            fail("could not dig the charcoal pile at " + Actions.fmt(spot));
+                            return;
+                        }
+                        Body.lookAt(p, Vec3.atCenterOf(spot));
+                        int t = Inv.bestTool(p, lvl.getBlockState(spot));
+                        if (t >= 0) Inv.select(p, t);
+                        p.gameMode.destroyBlock(spot);
+                        return;
+                    }
+                    // pick up the drops
+                    for (ItemEntity e : lvl.getEntitiesOfClass(ItemEntity.class, new net.minecraft.world.phys.AABB(spot).inflate(3))) {
+                        ItemStack st = e.getItem().copy();
+                        Inv.give(p, st);
+                        e.discard();
+                    }
+                    ok("dug out the charcoal pit at " + Actions.fmt(spot) + ", I now have " + Inv.count(p, CHARCOAL) + " charcoal");
+                }
+                default -> { }
+            }
+        }
+    }
+
+    /**
+     * Builds and lights a charcoal forge like the Field Guide: a charcoal pile of 7 or 8 layers with forge insulation
+     * (stone, cobble, bricks) below and on the four sides, air above with sky nearby. Reuses a forge within 16 blocks.
+     */
+    static final class BuildForge extends Build {
+        private int fed;
+        private final List<BlockPos> todo = new ArrayList<>();
+
+        BuildForge() {
+            super("forge");
+        }
+
+        static BlockPos nearestForge(ServerPlayer p, int r) {
+            BlockPos me = p.blockPosition(), best = null;
+            for (BlockPos q : BlockPos.betweenClosed(me.offset(-r, -4, -r), me.offset(r, 4, r))) {
+                if (!Inv.id(p.serverLevel().getBlockState(q).getBlock()).equals("tfc:charcoal_forge")) continue;
+                if (best == null || q.distSqr(me) < best.distSqr(me)) best = q.immutable();
+            }
+            return best;
+        }
+
+        private static int cost(ServerLevel lvl, BlockPos f) {
+            if (!lvl.getBlockState(f).canBeReplaced() || !lvl.getBlockState(f.above()).isAir() || !lvl.canSeeSky(f.above())) return -1;
+            int c = 0;
+            List<BlockPos> ring = new ArrayList<>(List.of(f.below()));
+            for (Direction d : Direction.Plane.HORIZONTAL) ring.add(f.relative(d));
+            for (BlockPos q : ring) {
+                BlockState s = lvl.getBlockState(q);
+                if (insulation(s)) continue;
+                if (s.hasBlockEntity() || s.getDestroySpeed(lvl, q) < 0 || s.getDestroySpeed(lvl, q) > 2.5) return -1;
+                c++;
+            }
+            // The floor under the pile must be held up by something to place against
+            if (!insulation(lvl.getBlockState(f.below())) && lvl.getBlockState(f.below(2)).canBeReplaced()) return -1;
+            return c;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            switch (phase) {
+                case 0 -> {
+                    if (spot == null) {
+                        BlockPos old = nearestForge(p, 16);
+                        if (old == null) {
+                            // A forge built earlier but never lit
+                            BlockPos me = p.blockPosition();
+                            for (BlockPos q : BlockPos.betweenClosed(me.offset(-8, -3, -8), me.offset(8, 3, 8))) {
+                                BlockState qs = lvl.getBlockState(q);
+                                if (Inv.id(qs.getBlock()).equals("tfc:charcoal_pile") && forgeShell(lvl, q)) {
+                                    old = q.immutable();
+                                    spot = old;
+                                    phase = layers(qs) >= 7 ? 3 : 2;
+                                    status = "finishing the forge at " + Actions.fmt(spot);
+                                    return;
+                                }
+                            }
+                        }
+                        if (old != null) {
+                            spot = old;
+                            phase = 3;
+                            status = "going to the forge at " + Actions.fmt(spot);
+                            return;
+                        }
+                        if (Inv.count(p, CHARCOAL) < 7) {
+                            fail("a charcoal forge needs 7 or 8 charcoal for the pile (plus more as fuel); I have " + Inv.count(p, CHARCOAL)
+                                    + ". Make charcoal with charcoal_pit");
+                            return;
+                        }
+                        BlockPos me = p.blockPosition(), best = null;
+                        int bc = 99;
+                        for (BlockPos q : BlockPos.betweenClosed(me.offset(-6, -2, -6), me.offset(6, 2, 6))) {
+                            if (q.equals(me) || q.equals(me.above())) continue;
+                            int c = cost(lvl, q);
+                            if (c < 0) continue;
+                            c = c * 4 + (int) Math.sqrt(q.distSqr(me));
+                            if (c < bc) {
+                                bc = c;
+                                best = q.immutable();
+                            }
+                        }
+                        if (best == null) {
+                            fail("no spot within 6 blocks for a forge (needs open sky above and diggable ground around)");
+                            return;
+                        }
+                        spot = best;
+                        if (!insulation(lvl.getBlockState(spot.below()))) todo.add(spot.below());
+                        for (Direction d : Direction.Plane.HORIZONTAL) if (!insulation(lvl.getBlockState(spot.relative(d)))) todo.add(spot.relative(d));
+                        if (Inv.count(p, INSULATION) < todo.size()) {
+                            fail("the forge spot " + Actions.fmt(spot) + " needs " + todo.size() + " insulating blocks (raw stone, cobble or bricks, not sand or gravel) and I have "
+                                    + Inv.count(p, INSULATION) + ". Get cobble: mine stone with a pickaxe, or craft 4 loose rocks of one kind into cobble");
+                            return;
+                        }
+                    }
+                    if (!walk(b, p)) return;
+                    phase = 1;
+                }
+                case 1 -> {
+                    if (!todo.isEmpty()) {
+                        BlockPos q = todo.remove(0);
+                        if (p.blockPosition().equals(q) || p.blockPosition().equals(q.above())) {
+                            fail("I am standing where a forge wall goes (" + Actions.fmt(q) + "), step aside and try again");
+                            return;
+                        }
+                        String r = putBlock(p, q, INSULATION);
+                        if (r != null) fail("could not place the forge wall at " + Actions.fmt(q) + ": " + r);
+                        return;
+                    }
+                    if (!lvl.getBlockState(spot).canBeReplaced() && !Inv.id(lvl.getBlockState(spot).getBlock()).equals("tfc:charcoal_pile")) p.gameMode.destroyBlock(spot);
+                    phase = 2;
+                    status = "piling charcoal";
+                }
+                case 2 -> {
+                    BlockState here = lvl.getBlockState(spot);
+                    if (layers(here) >= 7 && Inv.id(here.getBlock()).equals("tfc:charcoal_pile")) {
+                        tries = 0;
+                        phase = 3;
+                        return;
+                    }
+                    if (!Inv.hold(p, CHARCOAL)) {
+                        fail("ran out of charcoal at " + layers(here) + " of 7 layers");
+                        return;
+                    }
+                    int before = Inv.count(p, CHARCOAL);
+                    BlockPos target = Inv.id(here.getBlock()).equals("tfc:charcoal_pile") ? spot : spot.below();
+                    Body.useOn(p, target, Direction.UP, ticks % 2 == 0);
+                    if (Inv.count(p, CHARCOAL) == before && ++tries > 8) fail("TFC did not take charcoal onto the pile at " + Actions.fmt(spot) + " (" + layers(here) + " layers)");
+                }
+                case 3 -> {
+                    if (!walk(b, p)) return;
+                    // Lighting the 7 layer pile turns it into an unlit forge, TFC then needs fuel inside and a second light
+                    boolean isForge = Inv.id(lvl.getBlockState(spot).getBlock()).equals("tfc:charcoal_forge");
+                    Object inv = isForge ? beInventory(lvl.getBlockEntity(spot), "CharcoalForge") : null;
+                    for (int i = 0; i <= 4 && inv != null; i++) {
+                        if (!slot(inv, i).isEmpty() || Inv.count(p, CHARCOAL) == 0) continue;
+                        ItemStack back = insert(inv, i, Inv.take(p, CHARCOAL, 1).get(0));
+                        if (back.isEmpty()) fed++;
+                        else Inv.give(p, back);
+                    }
+                    if (inv != null && heatLevel(lvl.getBlockState(spot)) == 0
+                            && java.util.stream.IntStream.rangeClosed(0, 4).allMatch(i -> slot(inv, i).isEmpty())) {
+                        fail("the forge at " + Actions.fmt(spot) + " has no fuel and I have no charcoal: make some with charcoal_pit");
+                        return;
+                    }
+                    if (!light(p, spot, () -> Inv.id(lvl.getBlockState(spot).getBlock()).equals("tfc:charcoal_forge") && heatLevel(lvl.getBlockState(spot)) > 0)) return;
+                    ok("charcoal forge burning at " + Actions.fmt(spot) + (fed > 0 ? ", added " + fed + " charcoal as fuel" : "")
+                            + ". Heat metal there: screen open on it, put items in slots 5 to 9 (fuel is slots 0 to 4, keep it fed with charcoal), "
+                            + "or just call smith next to it: smith heats the piece in this forge by itself");
+                }
+                default -> { }
+            }
+        }
+    }
+
+    static int heatLevel(BlockState s) {
+        for (var prop : s.getProperties()) if (prop.getName().startsWith("heat")) return (Integer) s.getValue(prop);
+        return 0;
+    }
+
+    /** {canWork, canWeld} for a metal piece by TFC's own heat rules. */
+    static boolean[] workable(ItemStack s) {
+        try {
+            if (heatGet == null) heatGet = Class.forName("net.dries007.tfc.common.capabilities.heat.HeatCapability").getMethod("get", ItemStack.class);
+            Object h = heatGet.invoke(null, s);
+            if (h == null) return new boolean[] {false, false};
+            return new boolean[] {(Boolean) call(h, "canWork"), (Boolean) call(h, "canWeld")};
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return new boolean[] {false, false};
+        }
+    }
+
+    // Anvil smithing (TFC AnvilBlockEntity: chooseRecipe, work(player, step), weld(player))
+
+    static final int ANVIL_MAIN = 0, ANVIL_SECOND = 1, ANVIL_HAMMER = 2, ANVIL_FLUX = 3;
+    static final Predicate<ItemStack> HAMMER = s -> !s.isEmpty() && (tag("tfc:hammers").test(s) || tag("forge:tools/hammers").test(s) || Inv.id(s.getItem()).endsWith("_hammer"));
+    static final Predicate<ItemStack> FLUX = s -> !s.isEmpty() && Inv.id(s.getItem()).endsWith("flux");
+
+    static BlockPos nearestAnvil(ServerPlayer p, int r) {
+        ServerLevel lvl = p.serverLevel();
+        BlockPos me = p.blockPosition(), best = null;
+        for (BlockPos q : BlockPos.betweenClosed(me.offset(-r, -4, -r), me.offset(r, 4, r))) {
+            if (!Inv.id(lvl.getBlockState(q).getBlock()).contains("anvil")) continue;
+            var be = lvl.getBlockEntity(q);
+            if (be == null || !be.getClass().getSimpleName().contains("Anvil")) continue;
+            if (best == null || q.distSqr(me) < best.distSqr(me)) best = q.immutable();
+        }
+        return best;
+    }
+
+    private static Object stepEnum(int ordinal) throws ReflectiveOperationException {
+        return Class.forName("net.dries007.tfc.common.capabilities.forge.ForgeStep").getMethod("valueOf", int.class).invoke(null, ordinal);
+    }
+
+    /** The 8 forge steps with their work change, in TFC's enum order. */
+    static int[] stepDeltas() throws ReflectiveOperationException {
+        Object[] all = (Object[]) Class.forName("net.dries007.tfc.common.capabilities.forge.ForgeStep").getMethod("values").invoke(null);
+        int[] d = new int[all.length];
+        for (int i = 0; i < all.length; i++) d[i] = (Integer) call(all[i], "step");
+        return d;
+    }
+
+    /** True when the three steps (oldest first) satisfy every rule, judged by TFC's own ForgeRule.matches. */
+    static boolean rulesOk(Object[] rules, int[] last3) throws ReflectiveOperationException {
+        Object steps = Class.forName("net.dries007.tfc.common.capabilities.forge.ForgeSteps").getConstructor().newInstance();
+        for (int st : last3) call(steps, "addStep", stepEnum(st));
+        for (Object r : rules) if (r != null && !(Boolean) call(r, "matches", steps)) return false;
+        return true;
+    }
+
+    /**
+     * Shortest step list from work to target whose last three satisfy the rules, never leaving 0..limit (outside the bar
+     * the metal is ruined). Breadth first over work values for the free part, all 512 endings for the ruled part.
+     */
+    static List<Integer> planSteps(int work, int target, Object[] rules, int limit) throws ReflectiveOperationException {
+        int[] d = stepDeltas();
+        int n = d.length;
+        // prev[v] = (from, step) for the shortest path from work to v
+        int[] dist = new int[limit + 1], from = new int[limit + 1], via = new int[limit + 1];
+        java.util.Arrays.fill(dist, -1);
+        java.util.ArrayDeque<Integer> q = new java.util.ArrayDeque<>();
+        if (work < 0 || work > limit) return null;
+        dist[work] = 0;
+        q.add(work);
+        while (!q.isEmpty()) {
+            int v = q.poll();
+            for (int i = 0; i < n; i++) {
+                int w = v + d[i];
+                if (w < 0 || w > limit || dist[w] >= 0) continue;
+                dist[w] = dist[v] + 1;
+                from[w] = v;
+                via[w] = i;
+                q.add(w);
+            }
+        }
+        List<Integer> best = null;
+        for (int a = 0; a < n; a++) for (int b2 = 0; b2 < n; b2++) for (int c = 0; c < n; c++) {
+            int start = target - d[a] - d[b2] - d[c];
+            if (start < 0 || start > limit || dist[start] < 0) continue;
+            int m1 = start + d[a], m2 = m1 + d[b2];
+            if (m1 < 0 || m1 > limit || m2 < 0 || m2 > limit) continue;
+            if (best != null && dist[start] + 3 >= best.size()) continue;
+            if (!rulesOk(rules, new int[] {a, b2, c})) continue;
+            List<Integer> path = new ArrayList<>();
+            for (int v = start; v != work; v = from[v]) path.add(0, via[v]);
+            path.add(a);
+            path.add(b2);
+            path.add(c);
+            best = path;
+        }
+        return best;
+    }
+
+    static String slotTextOf(ItemStack s) {
+        return s.isEmpty() ? "empty" : s.getCount() + " " + Inv.id(s.getItem());
+    }
+
+    static String stepName(int i) {
+        String[] names = {"light hit", "medium hit", "hard hit", "draw", "punch", "bend", "upset", "shrink"};
+        return i >= 0 && i < names.length ? names[i] : "step " + i;
+    }
+
+    /**
+     * Works (or welds) metal on the nearest anvil: puts the hot piece and a hammer in, picks the anvil recipe whose
+     * result matches the target, plans the exact steps from TFC's rules and work target, and hits until it is done.
+     */
+    static final class Smith extends Action {
+        private final String target;
+        private final Predicate<ItemStack> input;
+        private final boolean weld;
+        private BlockPos anvil;
+        private boolean walking, placed, heated;
+        private int reheats;
+        private BlockPos forge;
+        private final List<Integer> heating = new ArrayList<>();
+        private int heatWait;
+        private List<Integer> plan;
+        private int next, waitT;
+        private String recipeOut = "";
+
+        @Override
+        boolean watched() {
+            // Waiting for the forge to heat the metal looks like nothing happening, its own 3000 tick limit covers it
+            return heated || heating.isEmpty();
+        }
+
+        Smith(String target, Predicate<ItemStack> input, boolean weld) {
+            super(weld ? "weld" : "smith");
+            this.target = target.toLowerCase(Locale.ROOT);
+            this.input = input;
+            this.weld = weld;
+        }
+
+        @Override
+        boolean interruptible() {
+            return false;
+        }
+
+        private void giveBack(ServerPlayer p, Object inv) {
+            for (int i : new int[] {ANVIL_MAIN, ANVIL_SECOND, ANVIL_HAMMER, ANVIL_FLUX}) {
+                ItemStack x = extract(inv, i);
+                if (!x.isEmpty()) Inv.give(p, x);
+            }
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            if (anvil == null) {
+                if (Inv.find(p, HAMMER) < 0) {
+                    fail("no hammer. Knap a stone hammer head (rock knapping) and craft it with a stick, or cast a copper one");
+                    return;
+                }
+                anvil = nearestAnvil(p, 16);
+                if (anvil == null) {
+                    fail("no anvil within 16 blocks. A stone anvil: use_block with a hammer on the top of a raw igneous rock block "
+                            + "(granite, diorite, gabbro, basalt, andesite, rhyolite, dacite) that has air above it");
+                    return;
+                }
+                if (Body.eyeDist(p, anvil) > 4) {
+                    b.nav.go(PathSearch.reach(new World(lvl), anvil, 3.0), true);
+                    walking = true;
+                }
+                status = "going to the anvil at " + Actions.fmt(anvil);
+                return;
+            }
+            if (walking) {
+                Nav.St st = b.nav.tick(p);
+                if (st == Nav.St.FAILED) {
+                    fail("could not reach the anvil at " + Actions.fmt(anvil) + " (" + b.nav.error + ")");
+                    return;
+                }
+                if (st != Nav.St.ARRIVED && Body.eyeDist(p, anvil) > 4) return;
+                b.nav.stop(p);
+                walking = false;
+            }
+            var be = lvl.getBlockEntity(anvil);
+            Object inv = beInventory(be, "Anvil");
+            if (inv == null) {
+                fail("the anvil at " + Actions.fmt(anvil) + " is gone");
+                return;
+            }
+            Body.lookAt(p, Vec3.atCenterOf(anvil));
+            try {
+                if (!heated) {
+                    // Metal cools in seconds, so it is heated in a forge right by the anvil and worked as soon as it comes out.
+                    int need = weld ? 2 : 1;
+                    if (forge == null) {
+                        int ready = 0;
+                        for (int i = 0; i < 36; i++) {
+                            ItemStack x = p.getInventory().getItem(i);
+                            if (input.test(x) && workable(x)[1]) ready += x.getCount();
+                        }
+                        if (ready >= need) {
+                            heated = true;
+                            return;
+                        }
+                        forge = BuildForge.nearestForge(p, 6);
+                        if (forge == null) {
+                            fail("the metal is not hot enough to " + (weld ? "weld" : "work") + " and there is no charcoal forge within 6 blocks. Build one next to the anvil with the forge tool");
+                            return;
+                        }
+                        Object fi = beInventory(lvl.getBlockEntity(forge), "CharcoalForge");
+                        if (fi == null || heatLevel(lvl.getBlockState(forge)) == 0 && java.util.stream.IntStream.rangeClosed(0, 4).allMatch(i -> slot(fi, i).isEmpty())) {
+                            fail("the forge at " + Actions.fmt(forge) + " is not burning: use the forge tool to relight it (it needs charcoal)");
+                            return;
+                        }
+                        int put = 0;
+                        // Pieces already heating in this forge count too
+                        for (int sl = 5; sl <= 9 && put < need; sl++) {
+                            if (!input.test(slot(fi, sl))) continue;
+                            heating.add(sl);
+                            put++;
+                        }
+                        for (int sl = 5; sl <= 9 && put < need; sl++) {
+                            if (!slot(fi, sl).isEmpty()) continue;
+                            if (heating.contains(sl)) continue;
+                            List<ItemStack> one = Inv.take(p, input, 1);
+                            if (one.isEmpty()) break;
+                            ItemStack back = insert(fi, sl, one.get(0));
+                            if (back.isEmpty()) {
+                                heating.add(sl);
+                                put++;
+                            } else Inv.give(p, back);
+                        }
+                        if (put < need) {
+                            for (int sl : heating) Inv.give(p, extract(fi, sl));
+                            fail(put == 0 && Inv.count(p, input) == 0 ? "I have nothing like that to " + (weld ? "weld" : "work") : "could not put " + need + " pieces in the forge (its slots 5 to 9 are full?)");
+                            return;
+                        }
+                        status = "heating in the forge at " + Actions.fmt(forge);
+                        return;
+                    }
+                    Object fi = beInventory(lvl.getBlockEntity(forge), "CharcoalForge");
+                    if (fi == null) {
+                        fail("the forge at " + Actions.fmt(forge) + " is gone");
+                        return;
+                    }
+                    if (++heatWait % 10 != 0) return;
+                    boolean all = true;
+                    String temps = "";
+                    for (int sl : heating) {
+                        ItemStack x = slot(fi, sl);
+                        if (x.isEmpty()) {
+                            fail("the piece in forge slot " + sl + " melted away or vanished (too hot? the forge melts metal past its melting point)");
+                            return;
+                        }
+                        // Heated to welding heat even to work it: the piece then stays above working heat long enough for the whole plan
+                        if (!workable(x)[1]) all = false;
+                        temps += itemInfo(x);
+                    }
+                    if (!all) {
+                        status = "heating in the forge" + temps;
+                        if (heatWait > 3000) {
+                            for (int sl : heating) Inv.give(p, extract(fi, sl));
+                            fail("after 2.5 minutes the metal is still not hot enough" + temps + ". Feed the forge more charcoal (fuel slots 0 to 4), or use bellows");
+                        }
+                        return;
+                    }
+                    for (int sl : heating) Inv.give(p, extract(fi, sl));
+                    heated = true;
+                }
+                if (!placed) {
+                    placed = true;
+                    giveBack(p, inv);
+                    ItemStack hammer = Inv.take(p, HAMMER, 1).stream().findFirst().orElse(ItemStack.EMPTY);
+                    Inv.give(p, insert(inv, ANVIL_HAMMER, hammer));
+                    if (weld) {
+                        List<ItemStack> two = new ArrayList<>();
+                        for (int k = 0; k < 2; k++) two.addAll(Inv.take(p, input.and(x -> workable(x)[1]), 1));
+                        if (two.size() < 2) {
+                            two.forEach(x -> Inv.give(p, x));
+                            giveBack(p, inv);
+                            fail("welding needs two matching pieces (like two copper ingots for a double ingot)");
+                            return;
+                        }
+                        Inv.give(p, insert(inv, ANVIL_MAIN, two.get(0)));
+                        Inv.give(p, insert(inv, ANVIL_SECOND, two.get(1)));
+                        ItemStack flux = Inv.take(p, FLUX, 1).stream().findFirst().orElse(ItemStack.EMPTY);
+                        if (flux.isEmpty()) {
+                            giveBack(p, inv);
+                            fail("welding needs flux (tfc:powder/flux: grind borax, or limestone/dolomite in a quern)");
+                            return;
+                        }
+                        Inv.give(p, insert(inv, ANVIL_FLUX, flux));
+                        String before = "left " + Inv.id(slot(inv, ANVIL_MAIN).getItem()) + itemInfo(slot(inv, ANVIL_MAIN)) + ", right "
+                                + Inv.id(slot(inv, ANVIL_SECOND).getItem()) + itemInfo(slot(inv, ANVIL_SECOND)) + ", flux slot " + slotTextOf(slot(inv, ANVIL_FLUX));
+                        Object r = call(be, "weld", p);
+                        ItemStack out = slot(inv, ANVIL_MAIN);
+                        String res = Inv.id(out.getItem()) + itemInfo(out);
+                        giveBack(p, inv);
+                        if (String.valueOf(r).contains("SUCCESS") && slot(inv, ANVIL_SECOND).isEmpty() && !res.isEmpty()) ok("welded into " + res + ". Weld while both pieces say can weld (heat them in a forge first)");
+                        else fail("the weld did not happen (" + r + "; " + before + "). Both pieces must be hot enough to weld (check their heat, heat in a forge) and of a tier this anvil can weld");
+                        return;
+                    }
+                    List<ItemStack> one = Inv.take(p, input.and(x -> workable(x)[0]), 1);
+                    if (one.isEmpty()) one = Inv.take(p, input, 1);
+                    if (one.isEmpty()) {
+                        giveBack(p, inv);
+                        fail("I have nothing like that to work");
+                        return;
+                    }
+                    ItemStack piece = one.get(0);
+                    String pieceText = Inv.id(piece.getItem()) + itemInfo(piece);
+                    Inv.give(p, insert(inv, ANVIL_MAIN, piece));
+                    if (slot(inv, ANVIL_MAIN).isEmpty()) {
+                        giveBack(p, inv);
+                        fail("the anvil would not take " + pieceText);
+                        return;
+                    }
+                    int tier = (Integer) call(be, "getTier");
+                    Class<?> ar = Class.forName("net.dries007.tfc.common.recipes.AnvilRecipe");
+                    @SuppressWarnings("unchecked")
+                    List<Object> all = (List<Object>) ar.getMethod("getAll", net.minecraft.world.level.Level.class, ItemStack.class, int.class).invoke(null, lvl, slot(inv, ANVIL_MAIN), tier);
+                    Object pick = null;
+                    List<String> outs = new ArrayList<>();
+                    for (Object r : all) {
+                        ItemStack res = ((Recipe<?>) r).getResultItem(lvl.registryAccess());
+                        String id = Inv.id(res.getItem());
+                        outs.add(id);
+                        if (pick == null && (id.equals(target) || id.contains(target))) {
+                            pick = r;
+                            recipeOut = id;
+                        }
+                    }
+                    if (pick == null) {
+                        giveBack(p, inv);
+                        fail(all.isEmpty() ? pieceText + " has no anvil recipe on this tier " + tier + " anvil (a better anvil is needed, or it is the wrong item)"
+                                : "no anvil recipe from " + pieceText + " makes " + target + ". It can make: " + String.join(", ", outs));
+                        return;
+                    }
+                    call(be, "chooseRecipe", pick);
+                    Object forging = call(be, "getMainInputForging");
+                    int work = (Integer) call(forging, "getWork"), goal = (Integer) call(forging, "getWorkTarget");
+                    Object[] rules = (Object[]) call(pick, "getRules");
+                    int limit = (Integer) Class.forName("net.dries007.tfc.common.capabilities.forge.ForgeStep").getField("LIMIT").get(null);
+                    plan = planSteps(work, goal, rules, limit);
+                    if (plan == null) {
+                        giveBack(p, inv);
+                        fail("found no step plan from work " + work + " to target " + goal + " for " + recipeOut);
+                        return;
+                    }
+                    status = "smithing " + recipeOut + ": " + plan.size() + " steps";
+                    return;
+                }
+                if (++waitT % 6 != 0) return;
+                ItemStack cur = slot(inv, ANVIL_MAIN);
+                // TFG swaps some outputs for its own items (gtceu:copper_pickaxe_head), so a finished piece is also one that no longer is the input
+                boolean made = !cur.isEmpty() && (Inv.id(cur.getItem()).equals(recipeOut) || !input.test(cur) && Inv.id(cur.getItem()).contains(target));
+                if (next >= plan.size() || cur.isEmpty() || made) {
+                    String res = Inv.id(cur.getItem()) + itemInfo(cur);
+                    giveBack(p, inv);
+                    if (made) ok("smithed " + res + " in " + next + " steps on the anvil at " + Actions.fmt(anvil));
+                    else fail("the plan ran out but the piece is still " + res + " (TFC rules not met?)");
+                    return;
+                }
+                Object r = call(be, "work", p, stepEnum(plan.get(next)));
+                if (!String.valueOf(r).contains("SUCCESS") && !String.valueOf(r).contains("CONSUME")) {
+                    String res = Inv.id(cur.getItem()) + itemInfo(cur);
+                    giveBack(p, inv);
+                    if (!workable(cur)[0] && reheats++ < 4) {
+                        // Cooled down mid plan: back into the forge, the piece keeps its work progress
+                        heated = false;
+                        placed = false;
+                        heatWait = 0;
+                        forge = null;
+                        heating.clear();
+                        plan = null;
+                        next = 0;
+                        status = "reheating " + res;
+                        return;
+                    }
+                    fail("the anvil refused a " + stepName(plan.get(next)) + " (" + r + ") on " + res + ". It must be hot enough to work (heat it in a charcoal forge until it says can work), "
+                            + "and the hammer must be fine. The piece keeps its progress, smith again once it is hot");
+                    return;
+                }
+                next++;
+                status = "smithing " + recipeOut + ": step " + next + "/" + plan.size();
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                giveBack(p, inv);
+                fail("TFC anvil call failed: " + e);
+            }
+        }
     }
 
     /** Cooks items one at a time on a firepit: walks to it, feeds fuel, lights it with the firestarter and collects the output. */

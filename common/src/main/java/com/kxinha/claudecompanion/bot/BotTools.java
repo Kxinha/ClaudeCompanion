@@ -137,6 +137,19 @@ public final class BotTools {
             a.add(tool("cook", "TerraFirmaCraft cooking: goes to the nearest firepit (24 blocks), feeds it logs or sticks, relights it with a firestarter "
                             + "and cooks raw food one piece at a time, collecting the cooked items.",
                     props("item", "string", "What to cook, default any raw food you carry.", "count", "integer", "How many, default 8.")));
+            a.add(tool("cast", "TerraFirmaCraft casting: right after taking a molten vessel out of a pit kiln (or forge), pours it into your empty fired molds "
+                            + "one by one through TFC's casting screen, waiting until each is full. Holds tongs in the offhand if you have them.",
+                    props("item", "string", "Which molds, default any empty fired mold.", "count", "integer", "How many molds at most, default all.",
+                            "extract", "boolean", "true: instead of pouring, take the metal out of every full mold that has cooled to Solid (the mold usually comes back).")));
+            a.add(tool("smith", "TerraFirmaCraft anvil: goes to the nearest anvil, puts your hammer and the hot metal piece in, picks the anvil recipe for the target "
+                            + "and does the exact hits TFC's rules ask for (planned for you). With weld true it welds two hot pieces with flux instead (double ingots for a metal anvil). "
+                            + "The piece must be hot enough (heat it in a charcoal forge until it says can work / can weld).",
+                    props("target", "string", "What to make, like pickaxe_head, copper_sheet, copper_rod (part of the result id).",
+                            "item", "string", "The metal piece to work, default any ingot.", "weld", "boolean", "true to weld two pieces instead.")));
+            a.add(tool("charcoal_pit", "TerraFirmaCraft charcoal: digs a 1x1 hole, fills a log pile with up to 16 of your logs, lights it and covers it with dirt. "
+                            + "About 18 in game hours later call it again nearby and it digs the charcoal out. Needs logs, a dirt block and a firestarter.", props()));
+            a.add(tool("forge", "TerraFirmaCraft charcoal forge: builds one (7 charcoal as a pile, stone/cobble/brick below and on the 4 sides, sky above) "
+                            + "within 6 blocks and lights it, or relights and refuels the nearest one. Smith uses it to heat metal.", props()));
             a.add(tool("drink", "TerraFirmaCraft thirst: walk to the nearest lake or river and drink until full. Sea water is salty and makes it worse.", props()));
             a.add(tool("firepit", "TerraFirmaCraft fire: throw 1 log, 3 sticks and up to 5 straw on a spot next to you and use a firestarter on it until "
                     + "a firepit catches (crafts the firestarter from 2 sticks if needed). The firepit cooks food, makes torches from sticks and keeps you warm.", props()));
@@ -164,10 +177,11 @@ public final class BotTools {
                         "count", "integer", "How many items, default all."), "x", "y", "z"));
         a.add(tool("screen", "Use any block's screen (GUI) of any mod like a player: open it, read its slots and values, put items into a slot, "
                         + "take from a slot, click a slot, press a button, close it. Works on machines, workbenches, anvils, barrels, crucibles and so on.",
-                props("action", "string", "open (needs x y z), look, put (slot, item, count), take (slot), click (slot, button 0 left 1 right, mode pickup, quick_move, swap, throw or pickup_all), button (id), close.",
+                props("action", "string", "open (x y z of a block, or only item to open a held item's own screen like a TFC vessel or the casting screen of a molten vessel), look, put (slot, item, count), take (slot), click (slot, button 0 left 1 right, mode pickup, quick_move, swap, throw or pickup_all), button (id), close.",
                         "x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z",
                         "slot", "integer", "Slot index on the open screen, as listed by open or look.",
-                        "item", "string", "Item for put; for open, an item to hold while right clicking (default empty hand).",
+                        "from", "integer", "For put: the exact screen slot to take from, when several items share an id (molds with different contents).",
+                        "item", "string", "Item for put; for open, an item to hold while right clicking (default empty hand), or alone the item whose screen to open.",
                         "count", "integer", "How many for put, default 1.",
                         "button", "integer", "Mouse button for click (0 left, 1 right) or with action button the button id.",
                         "mode", "string", "Click mode for click, default pickup."), "action"));
@@ -186,7 +200,7 @@ public final class BotTools {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
                     "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
-                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook", "screen" -> true;
+                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook", "screen", "cast", "smith", "charcoal_pit", "forge" -> true;
             default -> false;
         };
     }
@@ -564,6 +578,31 @@ public final class BotTools {
                 String q = str(a, "item", "").trim();
                 return new Tfc.Cook(q.isEmpty() ? Tfc.RAW_FOOD : Inv.itemFilter(q), clamp(integer(a, "count", 8), 1, 64));
             }
+            case "charcoal_pit" -> {
+                if (!Tfc.loaded()) return new Err("charcoal_pit needs TerraFirmaCraft.");
+                return new Tfc.CharcoalPit();
+            }
+            case "forge" -> {
+                if (!Tfc.loaded()) return new Err("forge needs TerraFirmaCraft.");
+                return new Tfc.BuildForge();
+            }
+            case "smith" -> {
+                if (!Tfc.loaded()) return new Err("smith needs TerraFirmaCraft.");
+                boolean weld = a != null && a.has("weld") && a.get("weld").getAsBoolean();
+                String t = str(a, "target", "").trim();
+                if (t.isEmpty() && !weld) return new Err("smith needs a target, like pickaxe_head.");
+                String q = str(a, "item", "").trim();
+                java.util.function.Predicate<net.minecraft.world.item.ItemStack> in = q.isEmpty()
+                        ? s -> !s.isEmpty() && !Inv.id(s.getItem()).contains("mold") && (Inv.id(s.getItem()).contains("ingot") || Inv.id(s.getItem()).contains("bloom"))
+                        : Inv.itemFilter(q);
+                return new Tfc.Smith(t, in, weld);
+            }
+            case "cast" -> {
+                if (!Tfc.loaded()) return new Err("cast needs TerraFirmaCraft.");
+                if (a != null && a.has("extract") && a.get("extract").getAsBoolean()) return Tfc.extractMolds(p);
+                String q = str(a, "item", "").trim();
+                return new Tfc.Cast(q.isEmpty() ? s -> true : Inv.itemFilter(q), clamp(integer(a, "count", 64), 1, 64));
+            }
             case "pit_kiln" -> {
                 if (!Tfc.loaded()) return new Err("pit_kiln needs TerraFirmaCraft.");
                 String q = str(a, "item", "").trim();
@@ -649,8 +688,11 @@ public final class BotTools {
             case "screen" -> {
                 String op = str(a, "action", "look").toLowerCase(Locale.ROOT);
                 if (op.equals("open")) {
-                    if (!a.has("x") || !a.has("y") || !a.has("z")) return new Err("open needs x, y and z of the block.");
                     String q = str(a, "item", "");
+                    if (!a.has("x") || !a.has("y") || !a.has("z")) {
+                        if (q.isEmpty()) return new Err("open needs x, y and z of a block, or just an item whose own screen to open (a vessel, a bag).");
+                        return Screens.openItem(p, Inv.itemFilter(q));
+                    }
                     return new Screens.Open(new BlockPos(integer(a, "x", 0), integer(a, "y", 0), integer(a, "z", 0)), q.isEmpty() ? null : Inv.itemFilter(q));
                 }
                 var m = Screens.open(p);
@@ -663,7 +705,14 @@ public final class BotTools {
                     }
                     case "put" -> {
                         String q = str(a, "item", "");
-                        if (q.isEmpty() || !a.has("slot")) return new Err("put needs slot and item.");
+                        if ((q.isEmpty() && !a.has("from")) || !a.has("slot")) return new Err("put needs slot and item (or from, the screen slot to move from).");
+                        if (a.has("from")) {
+                            // A precise source slot, for several items with the same id but different contents.
+                            int from = integer(a, "from", -1);
+                            if (from < 0 || from >= m.slots.size() || m.slots.get(from).getItem().isEmpty()) return new Err("from must be a non empty slot of this screen.");
+                            ItemStack src = m.slots.get(from).getItem();
+                            return Screens.put(p, m, integer(a, "slot", -1), x -> x == src, clamp(integer(a, "count", 1), 1, 6400), x -> true);
+                        }
                         return Screens.put(p, m, integer(a, "slot", -1), Inv.itemFilter(q), clamp(integer(a, "count", 1), 1, 6400));
                     }
                     case "take" -> { return Screens.take(p, m, integer(a, "slot", -1)); }
