@@ -337,4 +337,9 @@ public final class BotCompat {
     public static void wearHeld(net.minecraft.server.level.ServerPlayer p) {
         p.getMainHandItem().hurtAndBreak(1, p, net.minecraft.world.entity.EquipmentSlot.MAINHAND);
     }
+
+    /** Not needed on 1.21.1 so far: crafting results come from the menu itself. */
+    public static boolean fillCraftResult(net.minecraft.server.level.ServerPlayer p, net.minecraft.world.inventory.AbstractContainerMenu m) {
+        return false;
+    }
 }

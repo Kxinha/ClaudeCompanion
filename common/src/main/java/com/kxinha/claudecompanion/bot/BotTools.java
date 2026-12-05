@@ -162,6 +162,15 @@ public final class BotTools {
                         "action", "string", "list (default), deposit or withdraw.",
                         "item", "string", "Item filter for deposit or withdraw. Empty means everything.",
                         "count", "integer", "How many items, default all."), "x", "y", "z"));
+        a.add(tool("screen", "Use any block's screen (GUI) of any mod like a player: open it, read its slots and values, put items into a slot, "
+                        + "take from a slot, click a slot, press a button, close it. Works on machines, workbenches, anvils, barrels, crucibles and so on.",
+                props("action", "string", "open (needs x y z), look, put (slot, item, count), take (slot), click (slot, button 0 left 1 right, mode pickup, quick_move, swap, throw or pickup_all), button (id), close.",
+                        "x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z",
+                        "slot", "integer", "Slot index on the open screen, as listed by open or look.",
+                        "item", "string", "Item for put; for open, an item to hold while right clicking (default empty hand).",
+                        "count", "integer", "How many for put, default 1.",
+                        "button", "integer", "Mouse button for click (0 left, 1 right) or with action button the button id.",
+                        "mode", "string", "Click mode for click, default pickup."), "action"));
         a.add(tool("wait", "Wait for the current action to finish, for news, or just for time to pass. Returns early on chat messages.",
                 props("seconds", "integer", "1 to 50, default 30.")));
         a.add(tool("set_goal", "Set or change your own long term goal. It stays active across turns until finished.",
@@ -177,7 +186,7 @@ public final class BotTools {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
                     "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
-                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook" -> true;
+                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook", "screen" -> true;
             default -> false;
         };
     }
@@ -468,7 +477,8 @@ public final class BotTools {
                 return new Actions.Smelt(in, q, clamp(integer(a, "count", have), 1, Math.min(64, have)), fuel);
             }
             case "place_block" -> {
-                String q = str(a, "item", "");
+                String q = str(a, "item", str(a, "block", "")).trim();
+                if (q.isEmpty()) return new Err("place_block needs item, the block item to place.");
                 Predicate<ItemStack> f = Inv.itemFilter(q);
                 if (Inv.find(p, f) < 0) return new Err("You have no " + q + ".");
                 BlockPos pos;
@@ -635,6 +645,42 @@ public final class BotTools {
                 int have = Inv.count(p, f);
                 if (have < spots.size()) spots = new java.util.ArrayList<>(spots.subList(0, have));
                 return new Actions.Build(f, q.isBlank() ? "dirt or cobblestone" : q, spots);
+            }
+            case "screen" -> {
+                String op = str(a, "action", "look").toLowerCase(Locale.ROOT);
+                if (op.equals("open")) {
+                    if (!a.has("x") || !a.has("y") || !a.has("z")) return new Err("open needs x, y and z of the block.");
+                    String q = str(a, "item", "");
+                    return new Screens.Open(new BlockPos(integer(a, "x", 0), integer(a, "y", 0), integer(a, "z", 0)), q.isEmpty() ? null : Inv.itemFilter(q));
+                }
+                var m = Screens.open(p);
+                if (m == null) return new Err("No screen is open. Use screen with action open and the block's x y z first.");
+                switch (op) {
+                    case "look" -> { return Screens.describe(p, m); }
+                    case "close" -> {
+                        p.closeContainer();
+                        return "Closed the screen.";
+                    }
+                    case "put" -> {
+                        String q = str(a, "item", "");
+                        if (q.isEmpty() || !a.has("slot")) return new Err("put needs slot and item.");
+                        return Screens.put(p, m, integer(a, "slot", -1), Inv.itemFilter(q), clamp(integer(a, "count", 1), 1, 6400));
+                    }
+                    case "take" -> { return Screens.take(p, m, integer(a, "slot", -1)); }
+                    case "click" -> {
+                        String mode = Screens.clickTypes().get(str(a, "mode", "pickup").toLowerCase(Locale.ROOT));
+                        if (mode == null) return new Err("mode must be pickup, quick_move, swap, throw or pickup_all.");
+                        int sl = integer(a, "slot", -1);
+                        if (sl < -999 || sl >= m.slots.size()) return new Err("No slot " + sl + ".");
+                        Screens.click(p, m, sl, integer(a, "button", 0), net.minecraft.world.inventory.ClickType.valueOf(mode));
+                        return "Clicked. " + Screens.describe(p, m);
+                    }
+                    case "button" -> {
+                        String r = Screens.button(p, m, integer(a, "button", 0));
+                        return r + " " + Screens.describe(p, m);
+                    }
+                    default -> { return new Err("action must be open, look, put, take, click, button or close."); }
+                }
             }
             case "container" -> {
                 String op = str(a, "action", "list").toLowerCase(Locale.ROOT);
