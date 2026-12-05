@@ -4,6 +4,8 @@ Talk to [Claude Code](https://code.claude.com/docs/en/overview) from the Minecra
 
 Claude becomes your in game guide and servant. It sees where you are, what you carry and what is around you, it knows the recipes and mods of your pack, and it can run any command with operator power. It also keeps the same persistent memory it has in your normal `claude` sessions, so it remembers you between worlds.
 
+Since 1.12.0 Claude **understands modpacks**. It reads the FTB Quests book with your progress, the in game guide books (Patchouli, AE2 and other markdown guides), what each mod says about itself and what it adds, and the pack's own KubeJS changes, so "what do I do next?" gets an answer from the quests you can do right now.
+
 Since 1.2.0 Claude can also **join as a second player** with `/claude spawn`. The companion walks, mines, crafts, smelts, fights and chats with you in survival, without commands, and works on goals by itself, like "get every advancement". You pick its model and reasoning effort in game.
 
 ```
@@ -168,7 +170,7 @@ The companion's tools:
 | `use_item`, `use_block`, `use_entity`, `container` | Right click on air, blocks and entities, chest deposit and withdraw |
 | `wait`, `set_goal`, `finish_goal`, `set_notes` | Waits for news (up to 50 seconds per call), manages its goal and its own notes |
 
-It can also read the world with `get_inventory`, `scan_area`, `get_nearby_entities`, `get_block`, `search_registry`, `get_recipes`, `list_mods`, `get_world_info` and `get_advancements`.
+It can also read the world with `get_inventory`, `scan_area`, `get_nearby_entities`, `get_block`, `search_registry`, `get_recipes`, `list_mods`, `get_world_info` and `get_advancements`, and learn the pack with `get_quests` (its owner's quest progress by default), `about_mod` and `read_guide`.
 
 ## What Claude can do in your world
 
@@ -187,6 +189,9 @@ The mod gives Claude these tools:
 | `list_mods` | Installed mods and versions |
 | `get_world_info` | Seed, difficulty, day, game rules, online players, dimensions, loader |
 | `get_advancements` | Advancement progress of you or another player, with what is still missing |
+| `get_quests` | The FTB Quests book: chapters with done counts and the quests ready now, a whole chapter, one quest in full (description, tasks with progress, rewards, what it needs and unlocks), or a search. Progress is read live from FTB Quests, or from the last world save when it is not loaded |
+| `about_mod` | One mod explained (its own description, item, block, entity and fluid counts with names, guide book, quests about it, KubeJS lines that change it), or without a mod the whole pack at a glance |
+| `read_guide` | Searches and reads the guide books that mods and the pack ship (Patchouli entries, AE2 and other markdown guides) |
 
 Outside the game, with the default settings, Claude can also read files, edit its own memory folder and search the web. It cannot run shell commands or edit other files.
 
@@ -300,6 +305,8 @@ Version 1.4.0 was tested the same way. In a flooded stone tunnel with iron ore 2
 Version 1.5.0 was tested on Forge 1.20.1. Walking past a crafting table and a furnace put both in its status within seconds, and after it took bread from a chest the chest showed up with what was left inside (12 iron ingots, 3 bread); when the chest was broken it was forgotten. The same failing `place_block` made twice and three times came back with the warning to change the plan. `build` with a `positions` list placed the supported spots and explained the floating one. A zombie standing next to the player was left alone, then killed within seconds of `/claude bot guard`, and `guard` with `on` false turned it off again.
 
 Version 1.6.0 was tested on Forge 1.20.1 too. Two iron ore blocks on the surface showed up in its status with the nearest spot, and a diamond ore buried under the ground did not. With 6 raw beef and 1 bread the warning said to cook it at the furnace it had walked past, with its coordinates. A failed `craft` of an iron pickaxe pointed to the chest it had opened with 9 iron ingots, and a failed bow said string comes from spiders or cobwebs. Guarding, it killed a zombie holding an iron shovel and picked up the shovel and the rotten flesh by itself, without an extra turn, then went back to guarding.
+
+Version 1.12.0 was tested on a Forge 47.4.10 dedicated server for Minecraft 1.20.1 with FTB Quests 2001.4.22, the All the Mods 9 Expert quest book (36 chapters, 1842 quests, text from the pack's KubeJS lang file) and a copy of a real team progress file. `get_quests` showed the same 17 done quests live from FTB Quests for the player in chat, for a named offline player, and for the companion's owner with FTB Quests removed, where it read the saved file instead. Ready, locked and done states matched the dependencies, untitled quests took their task names, tag and item filter tasks were spelled out and reward tables were named. `about_mod` described Croptopia and AE2 (found from the item id `ae2:controller`) with their item names, guide books and the KubeJS lines that change them, and the pack overview listed the biggest mods, the quest book, 218 KubeJS scripts and both guide books. `read_guide` read AE2's controller page and listed Croptopia's Patchouli entries. The other loaders share this code and were built, not retested.
 
 Version 1.11.0 was tested on Forge 1.20.1. On flat ground with oak and birch trees and no wood in the bag, one `build_house` call for a 9x7 cabin cut 68 logs from the trees around, crafted 244 planks, 88 stairs and a door, and built the whole cabin. It has 12 upright log posts, 85 plank walls, 3 glass windows, 88 stairs that all face up the slope, a plank ridge, the door, the bed, the furnace, its own crafting table inside and 4 torches. Then it took away the 2 blocks it had pillared on. The first 7x7 try had mixed oak and birch, crafted only oak stairs and filled the top of the roof with planks, so it now crafts stairs from each kind of wood. In that try the wood cutting got stuck inside the unfinished house for 45 seconds, and the watchdog stopped it with the place it was stuck. The same call with the corner it gave finished the house and skipped what was done. Cutting a fancy oak left 15 dirt blocks in the canopy before and 2 after the change. `style simple` with cobblestone built the flat 5x5 box as before. The other jars share this code and were built, not retested.
 

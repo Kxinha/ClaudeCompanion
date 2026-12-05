@@ -56,6 +56,7 @@ public final class GameTools {
 
     public GameTools(MinecraftServer server) {
         this.server = server;
+        com.kxinha.claudecompanion.know.KnowTools.warm();
     }
 
     private record Ctx(ServerPlayer player, ServerLevel level, Vec3 pos) {}
@@ -134,6 +135,7 @@ public final class GameTools {
                     p.add("include_done", prop("boolean", "Also list finished ones. Default false."));
                     p.add("limit", prop("integer", "Max entries. Default 60, max 400."));
                 })));
+        com.kxinha.claudecompanion.know.KnowTools.addTo(a, bot);
         if (bot) {
             JsonArray out = new JsonArray();
             for (JsonElement e : a) {
@@ -150,6 +152,18 @@ public final class GameTools {
     public JsonObject call(UUID playerId, String name, JsonObject args, boolean bot) throws Exception {
         if (bot && !com.kxinha.claudecompanion.bot.BotTools.READ_ONLY_GAME_TOOLS.contains(name)) {
             throw new IllegalArgumentException("Unknown tool " + name);
+        }
+        if (com.kxinha.claudecompanion.know.KnowTools.NAMES.contains(name)) {
+            // Reads files, so it runs here and not on the server thread.
+            String text;
+            boolean error = false;
+            try {
+                text = com.kxinha.claudecompanion.know.KnowTools.call(server, playerId, bot, name, args);
+            } catch (Exception e) {
+                text = "Error: " + e;
+                error = true;
+            }
+            return wrap(text, error);
         }
         CompletableFuture<JsonElement> f = server.submit(() -> {
             Ctx ctx = ctx(playerId);
@@ -181,7 +195,10 @@ public final class GameTools {
             result = new com.google.gson.JsonPrimitive("Error: " + c);
             error = true;
         }
-        String text = result.isJsonPrimitive() ? result.getAsString() : GSON.toJson(result);
+        return wrap(result.isJsonPrimitive() ? result.getAsString() : GSON.toJson(result), error);
+    }
+
+    private static JsonObject wrap(String text, boolean error) {
         if (text.length() > MAX_TEXT) text = text.substring(0, MAX_TEXT) + "\n[truncated]";
         JsonObject content = new JsonObject();
         content.addProperty("type", "text");

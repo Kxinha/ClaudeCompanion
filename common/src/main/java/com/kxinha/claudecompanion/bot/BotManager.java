@@ -97,6 +97,16 @@ public final class BotManager {
         return false;
     }
 
+    /** Owner uuid and name of a bot, or null when the id is not a bot. */
+    public static Map.Entry<UUID, String> ownerOf(UUID id) {
+        BotManager m = instance;
+        if (m == null || id == null) return null;
+        synchronized (m.records) {
+            for (Record r : m.records) if (id.equals(r.uuid)) return Map.entry(r.owner, r.ownerName);
+        }
+        return null;
+    }
+
     static BotManager get() {
         return instance;
     }
