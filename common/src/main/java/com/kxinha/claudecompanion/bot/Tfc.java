@@ -2,8 +2,10 @@ package com.kxinha.claudecompanion.bot;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Predicate;
 
 import net.minecraft.core.BlockPos;
@@ -17,6 +19,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ClickType;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.crafting.Ingredient;
@@ -993,7 +996,12 @@ final class Tfc {
         for (int i = 0; i < 36 && !hot; i++) hot = temperature(p.getInventory().getItem(i)) >= 300;
         if (!hot) return;
         int t = Inv.find(p, TONGS);
-        if (t < 0) return;
+        if (t < 0 && p.getOffhandItem().isEmpty()) return;
+        if (t < 0) {
+            // The last tongs broke (TFG wooden tongs last 25 uses): make new ones from a knife and 2 sticks if I can
+            Item tg = item("tfchotornot:tongs/wood");
+            if (tg == null || BotCompat.craft(p, tg, 1, false).made() == 0 || (t = Inv.find(p, TONGS)) < 0) return;
+        }
         ItemStack off = p.getOffhandItem().copy();
         p.setItemInHand(InteractionHand.OFF_HAND, p.getInventory().getItem(t).copy());
         p.getInventory().setItem(t, off);
@@ -1031,6 +1039,18 @@ final class Tfc {
         }
     }
 
+    /** Fluid id inside a mold or vessel ("" when empty or unknown). */
+    static String fluidId(ItemStack s) {
+        Object m = moldLike(s);
+        if (m == null) return "";
+        try {
+            Object fl = call(m, "getFluidInTank", 0);
+            return fl == null || (Boolean) call(fl, "isEmpty") ? "" : String.valueOf(BuiltInRegistries.FLUID.getKey((net.minecraft.world.level.material.Fluid) call(fl, "getFluid")));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return "";
+        }
+    }
+
     /** {mB inside, capacity} of a mold or vessel, or null. */
     static int[] fill(ItemStack s) {
         Object m = moldLike(s);
@@ -1046,6 +1066,202 @@ final class Tfc {
      * Takes the metal out of every full, solid mold with the 2x2 crafting grid of the inventory, like a player putting the
      * mold in the grid (TFC's casting recipe gives the item and usually the mold back).
      */
+    /** Metal id and mB that one of this item melts into, by TFC's heating recipe, or null. */
+    static Object[] meltsTo(ItemStack s) {
+        if (s.isEmpty()) return null;
+        try {
+            Object r = Class.forName("net.dries007.tfc.common.recipes.HeatingRecipe").getMethod("getRecipe", ItemStack.class).invoke(null, s.copyWithCount(1));
+            if (r == null) return null;
+            Object fl = call(r, "getDisplayOutputFluid");
+            if (fl == null || (Boolean) call(fl, "isEmpty")) return null;
+            Object metal = Class.forName("net.dries007.tfc.util.Metal").getMethod("get", net.minecraft.world.level.material.Fluid.class).invoke(null, call(fl, "getFluid"));
+            if (metal == null) return null;
+            return new Object[] {call(metal, "getId").toString(), call(fl, "getAmount")};
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** TFC alloy recipes: result metal id to {metal id: {min, max}}. */
+    static Map<String, Map<String, double[]>> alloys(ServerLevel lvl) {
+        Map<String, Map<String, double[]>> out = new java.util.TreeMap<>();
+        try {
+            for (Object o : lvl.getRecipeManager().getRecipes()) {
+                // 1.21 wraps recipes in a RecipeHolder
+                Object r = o instanceof Recipe<?> ? o : call(o, "value");
+                if (!r.getClass().getName().equals("net.dries007.tfc.common.recipes.AlloyRecipe")) continue;
+                String res = call(call(r, "getResult"), "getId").toString();
+                Map<String, double[]> parts = new java.util.LinkedHashMap<>();
+                for (var e : ((Map<?, ?>) call(r, "getRanges")).entrySet()) {
+                    String id = call(e.getKey(), "id").toString();
+                    parts.put(id, new double[] {(Double) call(e.getValue(), "min"), (Double) call(e.getValue(), "max")});
+                }
+                out.put(res, parts);
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            com.kxinha.claudecompanion.ClaudeCompanion.LOG.info("alloy recipes", e);
+        }
+        return out;
+    }
+
+    /**
+     * Fills the held small vessel with the right count of each ore (or ingot, nugget) so it melts into the asked alloy,
+     * by TFC's own alloy ranges and each item's melt amount. Items already in the vessel count too.
+     */
+    static String alloy(ServerPlayer p, String want, int ingots) {
+        ServerLevel lvl = p.serverLevel();
+        Map<String, Map<String, double[]>> all = alloys(lvl);
+        String key = want.toLowerCase(Locale.ROOT).replace(' ', '_');
+        String result = null;
+        for (String r : all.keySet()) if (r.equals(key) || r.endsWith(":" + key)) result = r;
+        Map<String, double[]> ranges;
+        if (result == null) {
+            if (key.isEmpty() || key.equals("list")) {
+                StringBuilder sb = new StringBuilder("TFC alloys (metal: share ranges):");
+                all.forEach((r, m) -> {
+                    sb.append("\n").append(r).append(":");
+                    m.forEach((k, v) -> sb.append(" ").append(k).append(" ").append(Math.round(v[0] * 100)).append("-").append(Math.round(v[1] * 100)).append("%"));
+                });
+                return sb.toString();
+            }
+            // A plain metal (copper): every piece must melt into it
+            result = key.contains(":") ? key : "tfc:" + key;
+            ranges = Map.of(result, new double[] {1, 1});
+        } else ranges = all.get(result);
+        Object o = Screens.openItem(p, Tfc::isVessel);
+        AbstractContainerMenu m = Screens.open(p);
+        if (m == null) return o instanceof String str ? str : "Failed: could not open a small vessel (need an empty fired tfc:ceramic/vessel)";
+        try {
+            // Vessel slots and what is already in them
+            List<Slot> vs = new ArrayList<>();
+            Map<String, Integer> have = new HashMap<>();
+            for (Slot sl : m.slots) {
+                if (Screens.playerSlot(p, sl)) continue;
+                vs.add(sl);
+                Object[] mt = meltsTo(sl.getItem());
+                if (sl.getItem().isEmpty()) continue;
+                if (mt == null || !ranges.containsKey((String) mt[0])) {
+                    p.closeContainer();
+                    return "Failed: the vessel already holds " + sl.getItem().getCount() + " " + Inv.id(sl.getItem().getItem()) + " which does not belong in " + result + ". Take it out first (screen open with the vessel, take)";
+                }
+                have.merge((String) mt[0], (Integer) mt[1] * sl.getItem().getCount(), Integer::sum);
+            }
+            // Item kinds I carry that melt into a part of the alloy
+            List<String> kinds = new ArrayList<>();
+            Map<String, Integer> avail = new HashMap<>(), per = new HashMap<>();
+            Map<String, String> metalOf = new HashMap<>();
+            Map<String, ItemStack> sample = new HashMap<>();
+            for (int i = 0; i < 36; i++) {
+                ItemStack x = p.getInventory().getItem(i);
+                Object[] mt = meltsTo(x);
+                if (mt == null || !ranges.containsKey((String) mt[0]) || isVessel(x) || moldLike(x) != null) continue;
+                String id = Inv.id(x.getItem());
+                // Raw metal only, never melt finished tool parts or sheets
+                if (!id.matches(".*(ore|nugget|ingot|dust|raw|crushed|powder).*") || id.contains("double") || id.contains("mold")) continue;
+                if (!avail.containsKey(id)) {
+                    kinds.add(id);
+                    per.put(id, (Integer) mt[1]);
+                    metalOf.put(id, (String) mt[0]);
+                    sample.put(id, x);
+                }
+                avail.merge(id, x.getCount(), Integer::sum);
+            }
+            int freeSlots = 0;
+            for (Slot sl : vs) if (sl.getItem().isEmpty()) freeSlots++;
+            // Biggest melt per piece first, at most one kind per free slot
+            kinds.sort((a, b) -> avail.get(b) * per.get(b) - avail.get(a) * per.get(a));
+            if (kinds.size() > freeSlots) kinds = new ArrayList<>(kinds.subList(0, freeSlots));
+            int cap = 3024;
+            try {
+                Object cfg = Class.forName("net.dries007.tfc.config.TFCConfig").getField("SERVER").get(null);
+                Object v = cfg.getClass().getField("smallVesselCapacity").get(cfg);
+                cap = (Integer) v.getClass().getMethod("get").invoke(v);
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+            }
+            int haveMb = have.values().stream().mapToInt(Integer::intValue).sum();
+            int goal = ingots > 0 ? Math.min(cap, ingots * 144) : cap;
+            int n = kinds.size();
+            int[] max = new int[n], best = null, cur = new int[n];
+            for (int i = 0; i < n; i++) {
+                int lim = vs.get(0).getMaxStackSize(sample.get(kinds.get(i)));
+                max[i] = Math.min(Math.min(avail.get(kinds.get(i)), lim), Math.max(0, (goal - haveMb) / per.get(kinds.get(i)) + 1));
+            }
+            double[] bestScore = {-1};
+            int[][] bestRef = {null};
+            final List<String> kk = kinds;
+            final Map<String, double[]> rg = ranges;
+            java.util.function.IntConsumer[] rec = new java.util.function.IntConsumer[1];
+            rec[0] = i -> {
+                if (i == n) {
+                    Map<String, Integer> mb = new HashMap<>(have);
+                    int total = haveMb;
+                    for (int j = 0; j < n; j++) {
+                        int add = cur[j] * per.get(kk.get(j));
+                        mb.merge(metalOf.get(kk.get(j)), add, Integer::sum);
+                        total += add;
+                    }
+                    if (total <= 0 || total > goal) return;
+                    double off = 0;
+                    for (var e : rg.entrySet()) {
+                        double share = mb.getOrDefault(e.getKey(), 0) / (double) total;
+                        double lo = e.getValue()[0], hi = e.getValue()[1];
+                        if (share < lo - 1e-9 || share > hi + 1e-9) return;
+                        off += Math.abs(share - (lo + hi) / 2);
+                    }
+                    // Most whole ingots first, then the safest mix (furthest from the range edges)
+                    double score = (total / 144) * 1000.0 + total / 1000.0 - off;
+                    if (score > bestScore[0]) {
+                        bestScore[0] = score;
+                        bestRef[0] = cur.clone();
+                    }
+                    return;
+                }
+                for (int c = 0; c <= max[i]; c++) {
+                    cur[i] = c;
+                    rec[0].accept(i + 1);
+                }
+                cur[i] = 0;
+            };
+            rec[0].accept(0);
+            best = bestRef[0];
+            StringBuilder need = new StringBuilder();
+            rg.forEach((k, v) -> need.append(" ").append(k).append(" ").append(Math.round(v[0] * 100)).append("-").append(Math.round(v[1] * 100)).append("%"));
+            StringBuilder carry = new StringBuilder();
+            for (String k : kinds) carry.append(" ").append(avail.get(k)).append(" ").append(k).append(" (").append(per.get(k)).append(" mB ").append(metalOf.get(k)).append(" each)");
+            if (best == null) {
+                p.closeContainer();
+                return "Failed: no mix of what I carry makes " + result + " (it needs" + need + "). I carry:" + (carry.length() == 0 ? " nothing that melts into it" : carry)
+                        + ". Get more of the missing metal's ore.";
+            }
+            StringBuilder done = new StringBuilder();
+            int total = haveMb;
+            for (int j = 0; j < n; j++) {
+                if (best[j] == 0) continue;
+                String id = kinds.get(j);
+                Slot free = null;
+                for (Slot sl : vs) if (sl.getItem().isEmpty()) {
+                    free = sl;
+                    break;
+                }
+                if (free == null) break;
+                String r = Screens.put(p, m, free.index, x -> Inv.id(x.getItem()).equals(id), best[j]);
+                if (r.startsWith("Failed")) {
+                    p.closeContainer();
+                    return r + " (while filling the vessel for " + result + ")";
+                }
+                done.append(", ").append(best[j]).append(" ").append(id);
+                total += best[j] * per.get(id);
+            }
+            p.closeContainer();
+            return "Filled the vessel for " + result + done.substring(Math.min(1, done.length())) + (haveMb > 0 ? " (plus " + haveMb + " mB already inside)" : "")
+                    + ". It melts into about " + total + " mB = " + total / 144 + " ingot(s) worth (needs" + need + "). "
+                    + "Next: put the vessel in a pit kiln (pit_kiln item tfc:ceramic/vessel) or heat it in a charcoal forge until molten, then cast.";
+        } catch (RuntimeException e) {
+            p.closeContainer();
+            return "Failed: " + e;
+        }
+    }
+
     static String extractMolds(ServerPlayer p) {
         AbstractContainerMenu m = p.inventoryMenu;
         if (Screens.open(p) != null) p.closeContainer();
@@ -1087,7 +1303,7 @@ final class Tfc {
         return "Took out " + String.join(", ", got) + (skipped.isEmpty() ? "" : ". Left as they are: " + String.join("; ", skipped)) + ".";
     }
 
-    static final Predicate<ItemStack> TONGS = s -> !s.isEmpty() && Inv.id(s.getItem()).contains("tongs");
+    static final Predicate<ItemStack> TONGS = s -> !s.isEmpty() && (Inv.id(s.getItem()).contains("tongs") || Inv.id(s.getItem()).contains("potholder") || Inv.id(s.getItem()).contains("mitten"));
     /** TFC only gives a single mold its fluid capability, so a stack of molds counts as empty ones. */
     static final Predicate<ItemStack> EMPTY_MOLD = s -> {
         if (s.isEmpty() || isVessel(s) || Inv.id(s.getItem()).contains("unfired")) return false;
@@ -1113,8 +1329,18 @@ final class Tfc {
         private final java.util.Set<ItemStack> refused = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         private int lastFill = -1;
 
+        private String metal = "";
+        private BlockPos forge;
+        private int forgeSlot = -1, heatT;
+
         private Predicate<ItemStack> usable() {
-            return molds.and(OPEN_MOLD).and(x -> !refused.contains(x));
+            // A partly filled mold only takes more of the same metal
+            return molds.and(OPEN_MOLD).and(x -> !refused.contains(x)).and(x -> EMPTY_MOLD.test(x) || metal.isEmpty() || fluidId(x).equals(metal));
+        }
+
+        @Override
+        boolean watched() {
+            return forgeSlot < 0;
         }
 
         Cast(Predicate<ItemStack> molds, int max) {
@@ -1153,11 +1379,37 @@ final class Tfc {
                     }
                     if (Inv.find(p, s -> isVessel(s) && molten(s)) < 0) {
                         int vi = Inv.find(p, Tfc::isVessel);
+                        // Solid metal in the vessel (a pit kiln barely reaches bronze's melting point): melt it in a burning forge next to me
+                        if (vi >= 0 && fill(p.getInventory().getItem(vi)) != null && fill(p.getInventory().getItem(vi))[0] > 0
+                                && (forge = BuildForge.nearestForge(p, 6)) != null && heatLevel(p.serverLevel().getBlockState(forge)) > 0) {
+                            Object fi = beInventory(p.serverLevel().getBlockEntity(forge), "CharcoalForge");
+                            for (int sl = 5; sl <= 9 && fi != null; sl++) {
+                                if (!slot(fi, sl).isEmpty()) continue;
+                                autoTongs(p);
+                                ItemStack back = insert(fi, sl, Inv.take(p, Tfc::isVessel, 1).get(0));
+                                if (!back.isEmpty()) {
+                                    Inv.give(p, back);
+                                    break;
+                                }
+                                forgeSlot = sl;
+                                heatT = 0;
+                                phase = 5;
+                                status = "melting the vessel in the forge at " + Actions.fmt(forge);
+                                return;
+                            }
+                        }
+                        vi = Inv.find(p, Tfc::isVessel);
                         fail(vi < 0 ? "no vessel. Fill a fired tfc:ceramic/vessel with ore (screen open with the vessel as item), then melt it in a pit_kiln"
                                 : "the vessel is not molten" + itemInfo(p.getInventory().getItem(vi)) + ". Melt it in a pit_kiln (or a forge) first, then cast right after taking it out");
                         return;
                     }
                     autoTongs(p);
+                    int mv = Inv.find(p, s -> isVessel(s) && molten(s));
+                    metal = fluidId(p.getInventory().getItem(mv));
+                    if (Inv.count(p, usable()) == 0) {
+                        fail("no empty mold, and the partly filled ones hold another metal than " + metal);
+                        return;
+                    }
                     Object r = Screens.openItem(p, s -> isVessel(s) && molten(s));
                     if (r instanceof String str && str.startsWith("Failed")) {
                         fail(str.substring(8));
@@ -1218,6 +1470,31 @@ final class Tfc {
                     if (!full) {
                         finish(p, "the vessel ran out or cooled before the last mold was full");
                     }
+                }
+                case 5 -> {
+                    Object fi = beInventory(p.serverLevel().getBlockEntity(forge), "CharcoalForge");
+                    if (fi == null) {
+                        fail("the forge at " + Actions.fmt(forge) + " is gone, and my vessel with it");
+                        return;
+                    }
+                    ItemStack v = slot(fi, forgeSlot);
+                    if (v.isEmpty()) {
+                        fail("the vessel vanished from forge slot " + forgeSlot);
+                        return;
+                    }
+                    // A little past molten so it does not freeze again while pouring
+                    if (molten(v)) heatT = Math.max(heatT, 100000);
+                    if (++heatT > 3000 && heatT < 100000) {
+                        Inv.give(p, extract(fi, forgeSlot));
+                        fail("the forge did not melt the vessel" + itemInfo(v) + " in 150 s (more charcoal? bellows?)");
+                        return;
+                    }
+                    status = "melting the vessel in the forge" + itemInfo(v);
+                    if (heatT < 100060) return;
+                    autoTongs(p);
+                    Inv.give(p, extract(fi, forgeSlot));
+                    forgeSlot = -1;
+                    phase = 0;
                 }
                 default -> { }
             }
@@ -1716,12 +1993,80 @@ final class Tfc {
         private List<Integer> plan;
         private int next, waitT;
         private String recipeOut = "";
+        private int count = 1;
+        private final List<String> made = new ArrayList<>();
+
+        Smith times(int c) {
+            count = Math.max(1, c);
+            return this;
+        }
+
+        private final List<ItemEntity> cooling = new ArrayList<>();
+        private String finalMsg;
+        private int coolT;
+
+        /**
+         * Finished hot pieces go on the ground by my feet: TFG throws anything above 500°C out of an inventory without tongs,
+         * and wooden tongs wear out after 25 uses, so carrying a stack of hot double ingots loses them.
+         */
+        private void setAside(ServerPlayer p) {
+            for (int i = 0; i < 36; i++) {
+                ItemStack x = p.getInventory().getItem(i);
+                if (x.isEmpty() || input.test(x) || temperature(x) < 400 || TONGS.test(x)) continue;
+                ItemEntity e = new ItemEntity(p.serverLevel(), p.getX(), p.getY() + 0.1, p.getZ(), x.copy());
+                e.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+                e.setPickUpDelay(32767);
+                p.serverLevel().addFreshEntity(e);
+                cooling.add(e);
+                p.getInventory().setItem(i, ItemStack.EMPTY);
+            }
+        }
 
         @Override
         boolean watched() {
-            // Waiting for the forge to heat the metal looks like nothing happening, its own 3000 tick limit covers it
-            return heated || heating.isEmpty();
+            return finalMsg == null && (heated || heating.isEmpty());
         }
+
+        /** Picks up the pieces that cooled; true when all are back. */
+        private boolean collectCooled(ServerPlayer p, boolean force) {
+            boolean all = true;
+            for (ItemEntity e : cooling) {
+                if (!e.isAlive()) continue;
+                if (force || temperature(e.getItem()) < 400) {
+                    if (force && temperature(e.getItem()) >= 400) {
+                        e.setPickUpDelay(0);
+                        continue;
+                    }
+                    Inv.give(p, e.getItem().copy());
+                    e.discard();
+                } else all = false;
+            }
+            return all;
+        }
+
+        /** One piece done: start the next one, or report all. */
+        private void one(ServerPlayer p, String msg) {
+            made.add(msg);
+            setAside(p);
+            if (made.size() >= count) {
+                finalMsg = made.size() == 1 ? msg : made.size() + " done: " + String.join("; ", made);
+                status = "letting the hot pieces cool before picking them up";
+                return;
+            }
+            heated = placed = false;
+            forge = null;
+            heating.clear();
+            plan = null;
+            next = heatWait = waitT = reheats = 0;
+            status = (weld ? "weld " : "smith ") + (made.size() + 1) + " of " + count;
+        }
+
+        /** Out of material: what was made so far still counts. */
+        private void outOf(String why) {
+            if (made.isEmpty()) fail(why);
+            else ok(made.size() + " of " + count + " done (" + String.join("; ", made) + "), then " + why);
+        }
+
 
         Smith(String target, Predicate<ItemStack> input, boolean weld) {
             super(weld ? "weld" : "smith");
@@ -1744,6 +2089,13 @@ final class Tfc {
 
         @Override
         void tick(Bot b, ServerPlayer p) {
+            if (finalMsg != null) {
+                if (++coolT % 20 != 0) return;
+                boolean timeUp = coolT > 2400;
+                if (collectCooled(p, timeUp)) ok(finalMsg + (cooling.isEmpty() ? "" : ". Let the pieces cool on the ground and picked them up"));
+                else if (timeUp) ok(finalMsg + ". Some pieces are still too hot to carry and lie at my feet, pick them up when cool");
+                return;
+            }
             ServerLevel lvl = p.serverLevel();
             if (anvil == null) {
                 if (Inv.find(p, HAMMER) < 0) {
@@ -1824,7 +2176,7 @@ final class Tfc {
                         }
                         if (put < need) {
                             for (int sl : heating) Inv.give(p, extract(fi, sl));
-                            fail(put == 0 && Inv.count(p, input) == 0 ? "I have nothing like that to " + (weld ? "weld" : "work") : "could not put " + need + " pieces in the forge (its slots 5 to 9 are full?)");
+                            (put == 0 && Inv.count(p, input) == 0 ? (java.util.function.Consumer<String>) this::outOf : (java.util.function.Consumer<String>) this::fail).accept(put == 0 && Inv.count(p, input) == 0 ? "I have nothing like that to " + (weld ? "weld" : "work") : "could not put " + need + " pieces in the forge (its slots 5 to 9 are full?)");
                             return;
                         }
                         status = "heating in the forge at " + Actions.fmt(forge);
@@ -1836,6 +2188,12 @@ final class Tfc {
                         return;
                     }
                     if (++heatWait % 10 != 0) return;
+                    // Keep the forge fed while it heats
+                    for (int i = 0; i <= 4; i++) {
+                        if (!slot(fi, i).isEmpty() || Inv.count(p, CHARCOAL) == 0) continue;
+                        ItemStack back = insert(fi, i, Inv.take(p, CHARCOAL, 1).get(0));
+                        if (!back.isEmpty()) Inv.give(p, back);
+                    }
                     boolean all = true;
                     String temps = "";
                     for (int sl : heating) {
@@ -1888,7 +2246,7 @@ final class Tfc {
                         ItemStack out = slot(inv, ANVIL_MAIN);
                         String res = Inv.id(out.getItem()) + itemInfo(out);
                         giveBack(p, inv);
-                        if (String.valueOf(r).contains("SUCCESS") && slot(inv, ANVIL_SECOND).isEmpty() && !res.isEmpty()) ok("welded into " + res + ". Weld while both pieces say can weld (heat them in a forge first)");
+                        if (String.valueOf(r).contains("SUCCESS") && slot(inv, ANVIL_SECOND).isEmpty() && !res.isEmpty()) one(p, "welded into " + res);
                         else fail("the weld did not happen (" + r + "; " + before + "). Both pieces must be hot enough to weld (check their heat, heat in a forge) and of a tier this anvil can weld");
                         return;
                     }
@@ -1896,7 +2254,7 @@ final class Tfc {
                     if (one.isEmpty()) one = Inv.take(p, input, 1);
                     if (one.isEmpty()) {
                         giveBack(p, inv);
-                        fail("I have nothing like that to work");
+                        outOf("I have nothing like that to work");
                         return;
                     }
                     ItemStack piece = one.get(0);
@@ -1945,11 +2303,11 @@ final class Tfc {
                 if (++waitT % 6 != 0) return;
                 ItemStack cur = slot(inv, ANVIL_MAIN);
                 // TFG swaps some outputs for its own items (gtceu:copper_pickaxe_head), so a finished piece is also one that no longer is the input
-                boolean made = !cur.isEmpty() && (Inv.id(cur.getItem()).equals(recipeOut) || !input.test(cur) && Inv.id(cur.getItem()).contains(target));
-                if (next >= plan.size() || cur.isEmpty() || made) {
+                boolean madeIt = !cur.isEmpty() && (Inv.id(cur.getItem()).equals(recipeOut) || !input.test(cur) && Inv.id(cur.getItem()).contains(target));
+                if (next >= plan.size() || cur.isEmpty() || madeIt) {
                     String res = Inv.id(cur.getItem()) + itemInfo(cur);
                     giveBack(p, inv);
-                    if (made) ok("smithed " + res + " in " + next + " steps on the anvil at " + Actions.fmt(anvil));
+                    if (madeIt) one(p, "smithed " + res + " in " + next + " steps on the anvil at " + Actions.fmt(anvil));
                     else fail("the plan ran out but the piece is still " + res + " (TFC rules not met?)");
                     return;
                 }
