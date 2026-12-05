@@ -95,12 +95,19 @@ public final class BotCompat {
         return ItemStack.isSameItemSameComponents(a, b);
     }
 
+    public static boolean edible(ItemStack s) {
+        return s.get(DataComponents.FOOD) != null;
+    }
+
     public static int nutrition(ItemStack s) {
+        Integer tfc = Tfc.hunger(s);
+        if (tfc != null) return tfc;
         FoodProperties f = s.get(DataComponents.FOOD);
         return f == null ? 0 : f.nutrition();
     }
 
     public static boolean harmfulFood(ItemStack s) {
+        if (Tfc.rotten(s)) return true;
         FoodProperties f = s.get(DataComponents.FOOD);
         return f != null && !f.effects().isEmpty() && !f.canAlwaysEat();
     }
@@ -133,9 +140,34 @@ public final class BotCompat {
 
     private record Layout(int w, int h, List<Ingredient> ings) {}
 
+    /**
+     * Width and height of mod recipes that wrap a shaped recipe (TerraFirmaCraft's tool damaging recipes) or carry
+     * Forge's IShapedRecipe, found by reflection so no loader classes are needed. Null for shapeless ones.
+     */
+    private static int[] shapeOf(Object r) {
+        for (int depth = 0; depth < 4 && r != null; depth++) {
+            if (r instanceof ShapedRecipe s) return new int[]{s.getWidth(), s.getHeight()};
+            try {
+                var c = r.getClass();
+                var w = c.getMethod("getRecipeWidth");
+                var h = c.getMethod("getRecipeHeight");
+                return new int[]{(int) w.invoke(r), (int) h.invoke(r)};
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+            }
+            try {
+                r = r.getClass().getMethod("getDelegate").invoke(r);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     private static Layout layout(CraftingRecipe r) {
         List<Ingredient> ings = new ArrayList<>(r.getIngredients());
         if (r instanceof ShapedRecipe s) return new Layout(s.getWidth(), s.getHeight(), ings);
+        int[] wh = shapeOf(r);
+        if (wh != null) return new Layout(wh[0], wh[1], ings);
         if (ings.isEmpty() || ings.size() > 9) return null;
         int side = ings.size() <= 4 ? 2 : 3;
         while (ings.size() < side * side) ings.add(Ingredient.EMPTY);
@@ -289,5 +321,20 @@ public final class BotCompat {
         out.addProperty("total", total);
         out.add("advancements", list);
         return out;
+    }
+
+    /** Every recipe of a type, by its registry id (for mod recipe types like tfc:knapping). */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static List<net.minecraft.world.item.crafting.Recipe<?>> recipesOf(net.minecraft.server.MinecraftServer server, String typeId) {
+        RecipeType type = net.minecraft.core.registries.BuiltInRegistries.RECIPE_TYPE.get(net.minecraft.resources.ResourceLocation.tryParse(typeId));
+        if (type == null) return List.of();
+        List<net.minecraft.world.item.crafting.Recipe<?>> out = new ArrayList<>();
+        for (Object h : server.getRecipeManager().getAllRecipesFor(type)) out.add(((RecipeHolder<?>) h).value());
+        return out;
+    }
+
+    /** One point of wear on the held item, like using it once. */
+    public static void wearHeld(net.minecraft.server.level.ServerPlayer p) {
+        p.getMainHandItem().hurtAndBreak(1, p, net.minecraft.world.entity.EquipmentSlot.MAINHAND);
     }
 }

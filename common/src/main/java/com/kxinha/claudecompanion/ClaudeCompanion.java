@@ -146,6 +146,11 @@ public final class ClaudeCompanion {
             src.sendFailure(Msg.error("Claude Companion failed to start. Check latest.log."));
             return;
         }
+        if (player == null) {
+            // Headless tests: -Dclaudecompanion.testOwner=Name lets the server console act as a stand in player.
+            String t = System.getProperty("claudecompanion.testOwner");
+            if (t != null && !t.isBlank()) player = BotManager.testOwner(src.getServer(), t.trim());
+        }
         sessions.handle(src, player, text.trim());
     }
 }

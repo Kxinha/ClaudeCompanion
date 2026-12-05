@@ -1076,6 +1076,11 @@ public final class Bot {
             if (path.equals(k) || path.endsWith("_" + k) && !k.equals("furnace")) return k;
         }
         if (path.endsWith("anvil")) return "anvil";
+        // TerraFirmaCraft stations: workbench counts as a crafting table.
+        if (path.endsWith("_workbench")) return "crafting_table";
+        if (path.equals("firepit") || path.equals("grill") || path.equals("pot")) return "firepit";
+        if (path.equals("pit_kiln")) return "pit_kiln";
+        if (path.equals("bloomery") || path.equals("forge") || path.equals("crucible") || path.equals("quern")) return path;
         return null;
     }
 
@@ -1298,6 +1303,12 @@ public final class Bot {
         return sb.append(". Use them instead of making new ones.]").toString();
     }
 
+    private static String thirstText(ServerPlayer p) {
+        float t = Tfc.thirst(p);
+        if (t < 0) return "";
+        return String.format(Locale.ROOT, ", thirst %.0f/100%s", t, t < 30 ? " (DRINK SOON, use drink)" : "") + Tfc.bodyTempText(p);
+    }
+
     String statusLine() {
         ServerPlayer p = player();
         if (p == null) return "[" + rec.name + " is not in the world right now]";
@@ -1313,7 +1324,7 @@ public final class Bot {
         else ownerText = String.format(Locale.ROOT, "%s is %.0f blocks away at %s", rec.ownerName, p.distanceTo(o), Actions.fmt(o.blockPosition()));
         long time = p.serverLevel().getDayTime();
         return String.format(Locale.ROOT,
-                "[You: %s at %s in %s (%s), health %.0f/20, food %d/20, xp level %d, holding %s, %s%s, %d free slots, %s. %s. %s. Time %d (%s), day %d.]",
+                "[You: %s at %s in %s (%s), health %.0f/20, food %d/20" + thirstText(p) + ", xp level %d, holding %s, %s%s, %d free slots, %s. %s. %s. Time %d (%s), day %d.]",
                 rec.name, Actions.here(p), p.serverLevel().dimension().location(), biome(p), p.getHealth(), p.getFoodData().getFoodLevel(),
                 p.experienceLevel, held.isEmpty() ? "nothing" : held.getCount() + " " + Inv.id(held.getItem()).replace("minecraft:", ""),
                 weapon == null ? "NO WEAPON (fists are very slow, craft a sword soon)" : "best weapon " + weapon,
@@ -1364,6 +1375,7 @@ public final class Bot {
     /** Problems worth acting on before they kill it, so the model plans around them instead of finding out the hard way. */
     /** The next upgrade a player would go for with what the bot has, so it progresses instead of idling. */
     private String nextStep(ServerPlayer p) {
+        if (Tfc.loaded()) return Tfc.nextStep(p, nearestPlace(p, "firepit") != null);
         var inv = p.getInventory();
         int tier = 0, wood = 0, cobble = 0, rawIron = 0, iron = 0, diamonds = 0, coal = 0;
         boolean weapon = false, shield = false, bed = false;
@@ -1416,6 +1428,7 @@ public final class Bot {
             if (s.is(net.minecraft.world.item.Items.TORCH)) torches += s.getCount();
             String path = Inv.id(s.getItem());
             if (path.startsWith("minecraft:") && RAW_FOOD.contains(path.substring(10))) raw += s.getCount();
+            else if (Tfc.loaded() && Tfc.RAW_FOOD.test(s)) raw += s.getCount();
             if (s.is(net.minecraft.tags.ItemTags.STONE_CRAFTING_MATERIALS)) cobble += s.getCount();
             if (s.getItem() instanceof net.minecraft.world.item.PickaxeItem) pick = true;
             if (s.isDamageableItem() && s.getMaxDamage() > 0 && s.getMaxDamage() - s.getDamageValue() < Math.max(8, s.getMaxDamage() / 10)
@@ -1424,7 +1437,7 @@ public final class Bot {
             }
         }
         String animals = food < 6 ? Actions.foodAnimalsNear(p, 32) : "";
-        if (food == 0) {
+        if (food == 0 && raw == 0) {
             h.add("no food at all: hunt (attack with target food takes the nearest cow, pig, sheep, chicken or rabbit), fish, or farm "
                     + "(the farm tool, with a hoe and seeds) before you get hungry" + (animals.isEmpty() ? "" : "; right here there are " + animals));
         } else if (!animals.isEmpty()) {
@@ -1434,7 +1447,11 @@ public final class Bot {
         if (raw > 0 && raw * 2 >= food) {
             // Mostly raw meat: cooked food fills twice as much and raw chicken can poison.
             BotManager.Place f = nearestPlace(p, "smoker", "furnace");
-            h.add("most of your food is raw (" + raw + "), cook it with smelt: it fills about twice as much"
+            if (Tfc.loaded()) {
+                BotManager.Place fp = nearestPlace(p, "firepit");
+                h.add("most of your food is raw (" + raw + "): in TerraFirmaCraft cook it with the cook tool on a firepit, raw meat barely feeds and rots fast"
+                        + (fp != null ? ", " + at(fp, p) : ", build one with the firepit tool"));
+            } else h.add("most of your food is raw (" + raw + "), cook it with smelt: it fills about twice as much"
                     + (f != null ? ", " + at(f, p) : cobble >= 8 ? ", you can craft a furnace from 8 cobblestone" : ""));
         }
         if (p.getHealth() <= 8) h.add("health low, avoid fights until you healed (health only comes back with food 18 or more: eat, "

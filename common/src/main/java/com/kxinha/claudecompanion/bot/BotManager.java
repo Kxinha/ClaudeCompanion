@@ -241,6 +241,7 @@ public final class BotManager {
             boolean known = Files.exists(server.getWorldPath(LevelResource.PLAYER_DATA_DIR).resolve(r.uuid + ".dat"));
             ServerPlayer p = BotCompat.spawn(server, owner.serverLevel(), Skins.profile(r));
             p.setGameMode(GameType.SURVIVAL);
+            ModCompat.joined(p);
             if (bring || !known) Actions.teleportNear(p, owner);
             bots.computeIfAbsent(r.owner, k -> new Bot(server, this, r));
         } catch (Exception e) {
@@ -306,6 +307,15 @@ public final class BotManager {
             i = text.indexOf(name, i + 1);
         }
         return false;
+    }
+
+    /** A fake, invisible stand in player for console driven tests (see ClaudeCompanion.handle). */
+    public static ServerPlayer testOwner(net.minecraft.server.MinecraftServer server, String name) {
+        ServerPlayer p = server.getPlayerList().getPlayerByName(name);
+        if (p != null) return p;
+        p = BotCompat.spawn(server, server.overworld(), new GameProfile(net.minecraft.core.UUIDUtil.createOfflinePlayerUUID(name), name));
+        p.setGameMode(net.minecraft.world.level.GameType.SPECTATOR);
+        return p;
     }
 
     // Commands
