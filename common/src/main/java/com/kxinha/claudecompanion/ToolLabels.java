@@ -41,6 +41,9 @@ final class ToolLabels {
             case "get_quests" -> out.add(in.has("quest") ? "reading quest" + opt(in, "quest") : in.has("chapter") ? "reading quest chapter" + opt(in, "chapter")
                     : in.has("search") ? "searching quests" + opt(in, "search") : "opening the quest book");
             case "about_mod" -> out.add(in.has("mod") ? "learning about" + opt(in, "mod") : "looking over the modpack");
+            case "about_item" -> out.add("reading about" + opt(in, "item"));
+            case "read_config" -> out.add("reading config" + opt(in, "mod") + opt(in, "search"));
+            case "study_mod" -> out.add("studying" + opt(in, "mod"));
             case "read_guide" -> out.add(in.has("entry") ? "reading guide" + opt(in, "entry") : "searching guide books" + opt(in, "search"));
             case "Read" -> out.add("reading " + file(in));
             case "Write", "Edit" -> out.add("writing " + file(in));

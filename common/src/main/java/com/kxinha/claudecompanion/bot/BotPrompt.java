@@ -68,7 +68,9 @@ final class BotPrompt {
                 Progress is tracked by get_advancements, it lists what is missing and the remaining criteria. \
                 In a modpack, learn it before planning: get_quests shows %4$s's quest book progress and the quests ready now (the pack's intended path), \
                 about_mod explains a mod or the whole pack, read_guide reads the mods' guide books, get_recipes shows how to craft. \
-                When %4$s gives no goal in a modpack, help with the ready quests; for modded machines read their guide entry before building them.
+                When %4$s gives no goal in a modpack, help with the ready quests; for modded machines read their guide entry before building them. \
+                Before using or explaining a modded item, read it with about_item (and study_mod for a whole mod, read_config for this pack's settings); \
+                never guess how it works, and when you explain, say where the fact came from.
 
                 Fighting:
                 You fight back on your own against monsters that attack you or %4$s, help when %4$s hits a monster, run from creepers, \

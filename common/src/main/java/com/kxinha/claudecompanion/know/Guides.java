@@ -23,11 +23,12 @@ public final class Guides {
     private Guides() {}
 
     /** One page or entry. where is a jar path or a folder, path the file inside it. */
-    public record Entry(String ns, String book, String id, String title, String category, Path where, String path) {}
+    public record Entry(String ns, String book, String id, String title, String category, String icon, Path where, String path) {}
 
     private static volatile List<Entry> index;
 
-    private static final Pattern PATCHOULI = Pattern.compile("assets/([^/]+)/patchouli_books/([^/]+)/en_us/entries/(.+)\\.json");
+    private static final Pattern PATCHOULI = Pattern.compile("(?:assets|data)/([^/]+)/patchouli_books/([^/]+)/en_us/entries/(.+)\\.json");
+    private static final Pattern MODONOMICON = Pattern.compile("(?:assets|data)/([^/]+)/modonomicon/books/([^/]+)/entries/(.+)\\.json");
     private static final Pattern MARKDOWN = Pattern.compile("assets/([^/]+)/([^/]*guide[^/]*)/(?:en_us/)?(.+)\\.md");
 
     public static List<Entry> all() {
@@ -77,13 +78,15 @@ public final class Guides {
 
     private static void add(List<Entry> out, String name, Path where, Text text) {
         Matcher m = PATCHOULI.matcher(name);
+        if (!m.matches()) m = MODONOMICON.matcher(name);
         if (m.matches()) {
             try {
                 JsonObject o = JsonParser.parseString(text.get()).getAsJsonObject();
                 String title = Pack.text(trOr(str(o, "name")));
                 String cat = str(o, "category");
                 int c = Math.max(cat.lastIndexOf('/'), cat.lastIndexOf(':'));
-                out.add(new Entry(m.group(1), m.group(2), m.group(1) + ":" + m.group(2) + "/" + m.group(3), title, c >= 0 ? cat.substring(c + 1) : cat, where, name));
+                out.add(new Entry(m.group(1), m.group(2), m.group(1) + ":" + m.group(2) + "/" + m.group(3), title, c >= 0 ? cat.substring(c + 1) : cat,
+                        icon(o.get("icon")), where, name));
             } catch (Exception ignored) {
             }
             return;
@@ -95,10 +98,24 @@ public final class Guides {
                 Matcher tm = Pattern.compile("(?m)^title:\\s*(.+)$|^#\\s+(.+)$").matcher(t);
                 String title = tm.find() ? (tm.group(1) != null ? tm.group(1) : tm.group(2)).replace("\"", "").strip() : m.group(3);
                 Matcher cm = Pattern.compile("(?m)^\\s*parent:\\s*(.+)$").matcher(t);
-                out.add(new Entry(m.group(1), m.group(2), m.group(1) + ":" + m.group(2) + "/" + m.group(3), title, cm.find() ? cm.group(1).strip() : "", where, name));
+                Matcher im = Pattern.compile("(?m)^\\s*id:\\s*\"?([a-z0-9_.\\-]+:[a-z0-9_./\\-]+)").matcher(t);
+                out.add(new Entry(m.group(1), m.group(2), m.group(1) + ":" + m.group(2) + "/" + m.group(3), title, cm.find() ? cm.group(1).strip() : "",
+                        im.find() ? im.group(1) : "", where, name));
             } catch (Exception ignored) {
             }
         }
+    }
+
+    /** Item id of an entry icon: "mod:item", "mod:item{nbt}" or {"item": "mod:item"}. */
+    private static String icon(JsonElement e) {
+        if (e == null) return "";
+        if (e.isJsonPrimitive()) return e.getAsString().split("[{#]")[0];
+        if (e.isJsonObject()) {
+            JsonObject o = e.getAsJsonObject();
+            if (o.has("item")) return icon(o.get("item"));
+            if (o.has("id")) return icon(o.get("id"));
+        }
+        return "";
     }
 
     private static String trOr(String s) {
@@ -137,22 +154,28 @@ public final class Guides {
                 }
                 if (!pe.isJsonObject()) continue;
                 JsonObject p = pe.getAsJsonObject();
-                String type = str(p, "type").replace("patchouli:", "");
+                String type = str(p, "type").replace("patchouli:", "").replace("modonomicon:", "");
                 String title = str(p, "title");
                 StringBuilder line = new StringBuilder();
                 switch (type) {
                     case "crafting", "smelting", "blasting", "smoking", "campfire_cooking", "stonecutting", "smithing" -> {
-                        line.append("[").append(type).append(" recipe ").append(str(p, "recipe"));
+                        line.append("[").append(type).append(" recipe ").append(str(p, "recipe")).append(str(p, "recipe_id_1"));
                         if (p.has("recipe2")) line.append(" and ").append(str(p, "recipe2"));
                         line.append("]");
                     }
-                    case "spotlight" -> line.append("[item ").append(p.has("item") && p.get("item").isJsonPrimitive() ? Pack.named(p.get("item").getAsString().split("[{#]")[0]) : "").append("]");
+                    case "spotlight" -> line.append("[item ").append(Pack.named(icon(p.get("item")))).append("]");
                     case "multiblock" -> line.append("[multiblock ").append(trOr(str(p, "name"))).append("]");
                     case "entity" -> line.append("[entity ").append(Pack.named(str(p, "entity").split("\\{")[0])).append("]");
                     case "image" -> line.append("[image]");
                     case "link" -> line.append("[link ").append(str(p, "url")).append("]");
                     case "text", "" -> { }
-                    default -> line.append("[").append(type).append("]");
+                    default -> {
+                        line.append("[").append(type);
+                        for (String k : new String[]{"recipe", "recipe_id_1", "recipe_id_2", "item", "entity", "multiblock_id"}) {
+                            if (p.has(k)) line.append(' ').append(k.startsWith("item") ? Pack.named(icon(p.get(k))) : p.get(k).isJsonPrimitive() ? p.get(k).getAsString() : "");
+                        }
+                        line.append("]");
+                    }
                 }
                 if (!title.isEmpty()) b.append("== ").append(Pack.text(trOr(title))).append(" ==\n");
                 if (line.length() > 0) b.append(line).append('\n');
@@ -162,7 +185,17 @@ public final class Guides {
                 if (n > 60) break;
             }
         }
-        return b.toString().strip();
+        String out = b.toString().strip();
+        // Modonomicon pages are markdown with links to other entries.
+        return e.path().contains("/modonomicon/") ? markdown(out.replaceAll("\\*\\*|\\+\\+", "").replaceAll("\\[#]\\([^)]*\\)", "").replaceAll("#([^#\\n]+)#", "$1")) : out;
+    }
+
+    /** Entries about an item: its icon or spotlight is that item, or the title is its name. */
+    public static List<Entry> about(String itemId, String name) {
+        List<Entry> out = new ArrayList<>();
+        String n = lower(name);
+        for (Entry e : all()) if (e.icon().equals(itemId) || (!n.isEmpty() && lower(e.title()).equals(n))) out.add(e);
+        return out;
     }
 
     /** Patchouli formatting codes to plain text. */

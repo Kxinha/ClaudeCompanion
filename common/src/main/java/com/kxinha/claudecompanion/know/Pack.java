@@ -55,7 +55,11 @@ public final class Pack {
     /** English text for a translation key, or null. */
     public static String tr(String key) {
         if (lang == null) load();
-        return lang.get(key);
+        String v = lang.get(key);
+        if (v != null) return v;
+        // Vanilla names live in the game's own language table, not in the mods folder.
+        net.minecraft.locale.Language l = net.minecraft.locale.Language.getInstance();
+        return l.has(key) ? l.getOrDefault(key) : null;
     }
 
     /** English name of an item, block, fluid or entity id, falling back to the id. */
@@ -131,11 +135,24 @@ public final class Pack {
         }
     }
 
-    /** Mod jars only keep names of things and guide or quest texts, so a big pack stays small in memory. */
+    private static final Pattern DESCRIBES = Pattern.compile("tooltip|desc|info|jei|ponder|lore|hint|guide|manual|book|quest|patchouli|modonomicon|tip|help|usage|explain|summary|condition|behaviour|control|action");
+
+    /**
+     * Mod jars keep names of things and every text that explains something (tooltips, descriptions, Ponder scenes,
+     * JEI info, guide and quest texts), and drop menus, key binds, chat messages and the like.
+     */
     private static boolean keep(String k) {
-        return k.startsWith("item.") || k.startsWith("block.") || k.startsWith("entity.") || k.startsWith("fluid") || k.startsWith("effect.")
-                || k.startsWith("biome.") || k.contains("quest") || k.contains("book") || k.contains("guide") || k.contains("patchouli")
-                || k.startsWith("advancements.") || k.startsWith("dimension.");
+        if (k.startsWith("item.") || k.startsWith("block.") || k.startsWith("entity.") || k.startsWith("fluid") || k.startsWith("effect.")
+                || k.startsWith("biome.") || k.startsWith("advancements.") || k.startsWith("dimension.") || k.startsWith("enchantment.")) return true;
+        if (k.startsWith("key.") || k.startsWith("options.") || k.startsWith("subtitles.") || k.startsWith("death.") || k.startsWith("commands.")
+                || k.startsWith("config.") || k.contains(".config.") || k.contains("configuration")) return false;
+        return DESCRIBES.matcher(lower(k)).find();
+    }
+
+    /** Every kept translation, for searches. */
+    public static Map<String, String> langMap() {
+        if (lang == null) load();
+        return lang;
     }
 
     private static void readLang(InputStream in, Map<String, String> l, boolean filter) {

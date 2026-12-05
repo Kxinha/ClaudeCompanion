@@ -57,6 +57,18 @@ public final class GameTools {
 
     public GameTools(MinecraftServer server) {
         this.server = server;
+        com.kxinha.claudecompanion.know.KnowTools.recipes = (item, uses) -> {
+            JsonObject a = new JsonObject();
+            a.addProperty("item", item);
+            a.addProperty("uses", uses);
+            a.addProperty("limit", 6);
+            try {
+                JsonElement r = server.submit(() -> recipes(a)).get(20, TimeUnit.SECONDS);
+                return r.isJsonPrimitive() ? r.getAsString() : GSON.toJson(r);
+            } catch (Exception e) {
+                return "Recipes not available: " + e;
+            }
+        };
         com.kxinha.claudecompanion.know.KnowTools.warm();
     }
 
