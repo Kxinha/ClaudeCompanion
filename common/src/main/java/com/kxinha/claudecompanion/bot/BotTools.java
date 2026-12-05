@@ -23,6 +23,8 @@ import net.minecraft.world.phys.Vec3;
 
 /** MCP tools only the companion bot gets. They act through its body like a player would. */
 public final class BotTools {
+    private static final java.util.Set<String> EMPTY_WORDS = java.util.Set.of("none", "empty", "hand", "empty_hand", "nothing", "air");
+
     private BotTools() {}
 
     private static final int BLOCK_SECONDS = 45;
@@ -123,6 +125,22 @@ public final class BotTools {
                 props("radius", "integer", "Default 16, max 48.",
                         "item", "string", "Block to fill with, default any dirt, cobblestone or similar you carry.",
                         "tunnels", "boolean", "Also fill dug cells deep underground (tunnels, caves)."))); 
+        if (Tfc.loaded()) {
+            a.add(tool("knap", "TerraFirmaCraft knapping: shape rocks (2 or more in a stack), clay (5), leather or similar into a tool head, mold or vessel, "
+                            + "like a player clicking the knapping grid. Picks the right pattern by itself. Then craft the head with a stick into the tool.",
+                    props("item", "string", "What to make, for example tfc:stone/axe_head/igneous_extrusive, tfc:stone/knife_head/sedimentary, "
+                                    + "tfc:ceramic/unfired_jug or a name like axe head. Leave it out to list what you can knap now.",
+                            "count", "integer", "How many, default 1.")));
+            a.add(tool("pit_kiln", "TerraFirmaCraft pottery firing: digs a 1x1 hole next to you, places up to 4 unfired clay items (jug, vessel, molds) in it, "
+                            + "adds 8 straw and 8 logs and lights it. Fired after about 8 in game hours; then use_block on it with an empty hand to take them.",
+                    props("item", "string", "Which unfired items, default any unfired ones you carry.")));
+            a.add(tool("cook", "TerraFirmaCraft cooking: goes to the nearest firepit (24 blocks), feeds it logs or sticks, relights it with a firestarter "
+                            + "and cooks raw food one piece at a time, collecting the cooked items.",
+                    props("item", "string", "What to cook, default any raw food you carry.", "count", "integer", "How many, default 8.")));
+            a.add(tool("drink", "TerraFirmaCraft thirst: walk to the nearest lake or river and drink until full. Sea water is salty and makes it worse.", props()));
+            a.add(tool("firepit", "TerraFirmaCraft fire: throw 1 log, 3 sticks and up to 5 straw on a spot next to you and use a firestarter on it until "
+                    + "a firepit catches (crafts the firestarter from 2 sticks if needed). The firepit cooks food, makes torches from sticks and keeps you warm.", props()));
+        }
         a.add(tool("eat", "Eat food from your inventory now. You also eat by yourself when hungry.",
                 props("item", "string", "Food to eat, default the best one.")));
         a.add(tool("equip", "Hold an item in your main hand or offhand, or wear armor.",
@@ -136,7 +154,7 @@ public final class BotTools {
                         "entity", "string", "Optional entity to aim at.")));
         a.add(tool("use_block", "Right click a block: open doors, press buttons, pull levers, sleep in a bed, plant seeds, till with a hoe, fill a bucket, light a portal, trade tables and so on.",
                 props("x", "integer", "X", "y", "integer", "Y", "z", "integer", "Z",
-                        "item", "string", "Item to hold while clicking, default the held item."), "x", "y", "z"));
+                        "item", "string", "Item to hold while clicking, default the held item. \"none\" clicks with an empty hand (take items out)."), "x", "y", "z"));
         a.add(tool("use_entity", "Right click an entity nearby: breed or feed animals, shear sheep, milk cows, mount, name tag, and so on.",
                 props("target", "string", "Entity type or name.", "item", "string", "Item to hold, for example wheat or shears."), "target"));
         a.add(tool("container", "Open a chest, barrel, shulker box or other container and list, deposit or withdraw items.",
@@ -159,7 +177,7 @@ public final class BotTools {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
                     "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
-                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm" -> true;
+                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook" -> true;
             default -> false;
         };
     }
@@ -244,6 +262,38 @@ public final class BotTools {
         }
     }
 
+
+    /** What the bot could knap right now, grouped by knapping kind, so Claude can pick an exact id. */
+    private static String knapList(ServerPlayer p) {
+        java.util.Map<String, java.util.TreeSet<String>> by = new java.util.TreeMap<>();
+        for (Tfc.KnapOption o : Tfc.knapRecipes(p, null)) by.computeIfAbsent(o.type(), k -> new java.util.TreeSet<>()).add(Inv.id(o.result()));
+        StringBuilder sb = new StringBuilder("Knapping results by kind (you need the input in one stack):");
+        for (var e : by.entrySet()) {
+            sb.append("\n").append(e.getKey()).append(": ");
+            int n = 0;
+            for (String id : e.getValue()) {
+                if (n++ >= 40) {
+                    sb.append(" ...");
+                    break;
+                }
+                sb.append(n > 1 ? ", " : "").append(id);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Matches a loose name like "axe head" to a knapping result, preferring ones the bot has the input for. */
+    private static Item knapByName(ServerPlayer p, String q) {
+        String want = q.toLowerCase(Locale.ROOT).replace(' ', '_');
+        Item best = null;
+        for (Tfc.KnapOption o : Tfc.knapRecipes(p, null)) {
+            String id = Inv.id(o.result());
+            if (!id.contains(want)) continue;
+            if (best == null || Tfc.canKnap(p, o)) best = o.result();
+        }
+        return best;
+    }
+
     private record Err(String msg) {}
 
     private static Object onServer(Bot b, java.util.function.Supplier<Object> c) throws Exception {
@@ -266,8 +316,9 @@ public final class BotTools {
             a.awaited = false;
         }
         if (a.done()) {
-            if (a.reported.compareAndSet(false, true)) return text((a.failed ? "Failed: " : "Done: ") + a.result(), false);
-            return text("It ended, see the events.", false);
+            // The caller waited for this one, so it gets the result even if something else already marked it reported.
+            a.reported.set(true);
+            return text((a.failed ? "Failed: " : "Done: ") + a.result(), false);
         }
         return text("Still working: " + a.describe() + "." + (chat ? " Stopped waiting because news arrived." : "")
                 + " It keeps going in the background and you get an event when it ends."
@@ -484,6 +535,34 @@ public final class BotTools {
                 }
                 return new Actions.Give(f, q, clamp(integer(a, "count", 100000), 1, 100000), to);
             }
+            case "knap" -> {
+                if (!Tfc.loaded()) return new Err("knap needs TerraFirmaCraft.");
+                String q = str(a, "item", "").trim();
+                if (q.isEmpty()) return knapList(p);
+                Item it = Inv.exactItem(q);
+                if (it == null) it = knapByName(p, q);
+                if (it == null) return new Err("No knapping result matches " + q + ". Call knap without item to list them.");
+                String r = Tfc.knap(p, it, clamp(integer(a, "count", 1), 1, 64));
+                return r.startsWith("Failed") ? new Err(r) : r;
+            }
+            case "drink" -> {
+                if (!Tfc.loaded()) return new Err("drink needs TerraFirmaCraft; in vanilla there is no thirst.");
+                return new Tfc.Drink();
+            }
+            case "cook" -> {
+                if (!Tfc.loaded()) return new Err("cook needs TerraFirmaCraft, use smelt with a furnace.");
+                String q = str(a, "item", "").trim();
+                return new Tfc.Cook(q.isEmpty() ? Tfc.RAW_FOOD : Inv.itemFilter(q), clamp(integer(a, "count", 8), 1, 64));
+            }
+            case "pit_kiln" -> {
+                if (!Tfc.loaded()) return new Err("pit_kiln needs TerraFirmaCraft.");
+                String q = str(a, "item", "").trim();
+                return new Tfc.PitKiln(q.isEmpty() ? Tfc.UNFIRED : Inv.itemFilter(q));
+            }
+            case "firepit" -> {
+                if (!Tfc.loaded()) return new Err("firepit needs TerraFirmaCraft; use a furnace or a campfire.");
+                return new Tfc.Firepit();
+            }
             case "use_item" -> {
                 String q = str(a, "item", "");
                 Vec3 look = a.has("x") && a.has("y") && a.has("z") ? new Vec3(dbl(a, "x", 0), dbl(a, "y", 0), dbl(a, "z", 0)) : null;
@@ -502,7 +581,8 @@ public final class BotTools {
             }
             case "use_block" -> {
                 String q = str(a, "item", "");
-                return new Actions.UseBlock(new BlockPos(integer(a, "x", 0), integer(a, "y", 0), integer(a, "z", 0)), q.isEmpty() ? null : Inv.itemFilter(q));
+                Predicate<ItemStack> f = q.isEmpty() ? null : EMPTY_WORDS.contains(q.toLowerCase(Locale.ROOT)) ? ItemStack::isEmpty : Inv.itemFilter(q);
+                return new Actions.UseBlock(new BlockPos(integer(a, "x", 0), integer(a, "y", 0), integer(a, "z", 0)), f);
             }
             case "use_entity" -> {
                 String q = str(a, "item", "");

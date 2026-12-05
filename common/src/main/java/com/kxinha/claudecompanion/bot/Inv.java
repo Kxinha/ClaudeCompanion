@@ -191,6 +191,10 @@ final class Inv {
     /** Best tool in the inventory for the block, slot or -1 for the empty hand. */
     static int bestTool(ServerPlayer p, BlockState st) {
         Inventory inv = p.getInventory();
+        if (Tfc.loaded() && Tfc.strawGrass(st)) {
+            // TerraFirmaCraft: grass cut with a knife or scythe drops straw.
+            for (int i = 0; i < 36; i++) if (Tfc.SHARP.test(inv.getItem(i))) return i;
+        }
         int best = -1;
         float bestSpeed = 1.0f;
         boolean bestCorrect = !st.requiresCorrectToolForDrops();

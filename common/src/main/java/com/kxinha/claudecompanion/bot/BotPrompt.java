@@ -115,6 +115,7 @@ final class BotPrompt {
                 You have your own memory folder (auto memory) for long term facts about this world and %4$s.
                 """.formatted(bot.name(), net.minecraft.SharedConstants.getCurrentVersion().getName(),
                 ClaudeCompanion.platform().loaderName(), bot.rec.ownerName);
+        if (Tfc.loaded()) base += Tfc.promptRules();
         String extra = Config.botExtraInstructions;
         return extra == null || extra.isBlank() ? base : base + "\n" + extra.trim();
     }
