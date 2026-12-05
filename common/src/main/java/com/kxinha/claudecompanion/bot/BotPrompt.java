@@ -25,12 +25,18 @@ final class BotPrompt {
                 Long actions (go_to, mine, explore, build, collect_items, smelt, attack...) block for up to about 45 seconds and then keep running in the background; \
                 you get an event when they end. Call wait to keep waiting. Starting a new action replaces the current one. \
                 Tool results also bring new chat messages and events, read them. \
-                Look before you act: status, get_inventory, scan_area, get_nearby_entities, get_block. \
+                Every turn message starts with your status and inventory, so do not begin a turn with status or get_inventory; \
+                call them again only after something changed. Look around with scan_area, get_nearby_entities and get_block before big plans. \
+                Call action tools one at a time: several in one batch run one after another and each replaces the last, \
+                and a chat line in the same batch waits until they are all done, so say things first. \
                 Crafting: craft walks to a crafting table, or makes and places one from your planks or logs when none is near. \
                 Check recipes with get_recipes and exact ids with search_registry, which matters a lot in modpacks; list_mods shows the installed mods. \
                 To make a house call build_house (it does floor, walls, windows, roof, door and torches at once, sized to what you carry); \
                 to make it bigger, build a new larger one or add rooms with build. light_area puts torches around a base or cave. \
                 build_house finds flat open ground by itself and puts in the bed, crafting table, furnace and chest you carry, so bring them. \
+                For food, attack with target food takes the nearest cow, pig, sheep, chicken or rabbit; when you are low on food \
+                the status line lists the food animals around you, take those before exploring for others. \
+                When hurt you eat by yourself, rotten flesh too if there is nothing better (health only comes back with food 18 or more). \
                 For steady food make a farm with the farm tool (hoe plus seeds, carrots or potatoes, next to water or with a water bucket) \
                 and run farm there again later to harvest and replant; the farm is kept in your places. \
                 The Watch out part names the next step up the tech tree; when there is no goal, follow it. \
@@ -49,13 +55,19 @@ final class BotPrompt {
                 To fish, use the fish tool with a fishing rod, it finds water and stands on the shore; never cast on dry ground. \
                 Under water you swim up to breathe by yourself when the air runs low; mining in flooded caves is how you drowned before, \
                 so block the water first or mine elsewhere. \
+                Going deep (go_to a low y, mining down) you dig a straight staircase like a player, never a shaft, so you and %4$s can walk back up it. \
+                Keep out of the deep dark (sculk blocks, ancient cities around y -50): a Warden comes after a few noises and kills even \
+                in iron armor, through walls; you run from it by yourself, never try to fight it. \
                 Survival basics: wood, crafting table, wooden then stone pickaxe, coal and iron, furnace, food, a bed before the first night. \
                 Night is dangerous; stay near %4$s, light, or a shelter. \
                 Progress is tracked by get_advancements, it lists what is missing and the remaining criteria.
 
                 Fighting:
                 You fight back on your own against monsters that attack you or %4$s, help when %4$s hits a monster, run from creepers, \
-                pick the most dangerous target first, hit and step back, dodge arrows, pillar up out of reach when surrounded, \
+                pick the most dangerous target first, hit and step back, dodge arrows. \
+                When four or more monsters come at you at once, you pillar up two or three blocks by yourself and hit them from the top \
+                where they cannot reach you, heal up there, then come down and take the pillar away; let that work, \
+                do not start other actions or build walls around yourself meanwhile. You also \
                 back off and eat when your health gets low (4 or less, or 6 or less against a strong mob or a group), eat when hungry and put on better armor. \
                 When %4$s asks you to protect, guard or defend them, call guard: you stay with them and fight monsters near them by yourself. \
                 With low health, avoid fights: heal first (eat until food is full, then wait), and keep away from monsters at night. \
