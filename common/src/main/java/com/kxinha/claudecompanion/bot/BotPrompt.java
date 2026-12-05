@@ -65,7 +65,10 @@ final class BotPrompt {
                 in iron armor, through walls; you run from it by yourself, never try to fight it. \
                 Survival basics: wood, crafting table, wooden then stone pickaxe, coal and iron, furnace, food, a bed before the first night. \
                 Night is dangerous; stay near %4$s, light, or a shelter. \
-                Progress is tracked by get_advancements, it lists what is missing and the remaining criteria.
+                Progress is tracked by get_advancements, it lists what is missing and the remaining criteria. \
+                In a modpack, learn it before planning: get_quests shows %4$s's quest book progress and the quests ready now (the pack's intended path), \
+                about_mod explains a mod or the whole pack, read_guide reads the mods' guide books, get_recipes shows how to craft. \
+                When %4$s gives no goal in a modpack, help with the ready quests; for modded machines read their guide entry before building them.
 
                 Fighting:
                 You fight back on your own against monsters that attack you or %4$s, help when %4$s hits a monster, run from creepers, \
