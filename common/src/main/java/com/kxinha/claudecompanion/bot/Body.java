@@ -201,6 +201,7 @@ final class Body {
         ItemStack before = p.getMainHandItem().copy();
         InteractionResult r = useOn(p, support, bestFace, true, turn);
         if (lvl.getBlockState(pos).canBeReplaced()) {
+            com.kxinha.claudecompanion.ClaudeCompanion.LOG.info("place {} failed: clicked {} {} face {} holding {} -> {}", pos, support, Inv.id(lvl.getBlockState(support).getBlock()), bestFace, before, r);
             return "placing failed (" + r + ")" + (before.isEmpty() ? ", my hand is empty" : "");
         }
         return null;

@@ -330,4 +330,21 @@ public final class BotCompat {
     public static void wearHeld(net.minecraft.server.level.ServerPlayer p) {
         p.getMainHandItem().hurtAndBreak(1, p, e -> e.broadcastBreakEvent(net.minecraft.world.InteractionHand.MAIN_HAND));
     }
+
+    /** Fills an empty crafting result slot from the grid, for mods (FastWorkbench) whose own update skips fake players. */
+    public static boolean fillCraftResult(net.minecraft.server.level.ServerPlayer p, net.minecraft.world.inventory.AbstractContainerMenu m) {
+        net.minecraft.world.inventory.ResultContainer rc = null;
+        net.minecraft.world.inventory.CraftingContainer cc = null;
+        for (net.minecraft.world.inventory.Slot s : m.slots) {
+            if (s.container instanceof net.minecraft.world.inventory.ResultContainer r) rc = r;
+            else if (s.container instanceof net.minecraft.world.inventory.CraftingContainer c) cc = c;
+        }
+        if (rc == null || cc == null || !rc.getItem(0).isEmpty()) return false;
+        var lvl = p.serverLevel();
+        var r = p.server.getRecipeManager().getRecipeFor(net.minecraft.world.item.crafting.RecipeType.CRAFTING, cc, lvl);
+        if (r.isEmpty()) return false;
+        rc.setItem(0, r.get().assemble(cc, lvl.registryAccess()));
+        rc.setRecipeUsed(r.get());
+        return true;
+    }
 }
