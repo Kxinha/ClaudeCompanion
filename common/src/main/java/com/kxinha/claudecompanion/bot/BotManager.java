@@ -79,12 +79,14 @@ public final class BotManager {
     /** Bots taken out of the world so the humans can skip the night, by owner, with the level they napped in. */
     private final Map<UUID, ServerLevel> napping = new ConcurrentHashMap<>();
     private int ticks;
+    final Watch watch;
 
     public BotManager(MinecraftServer server, SessionManager sessions) {
         this.server = server;
         this.sessions = sessions;
         this.file = server.getWorldPath(LevelResource.ROOT).resolve("claudecompanion").resolve("bots.json");
         load();
+        watch = new Watch(server);
         instance = this;
     }
 
@@ -174,6 +176,11 @@ public final class BotManager {
                 ClaudeCompanion.LOG.warn("Claude Companion bot failed to tick", e);
             }
         }
+        try {
+            watch.tick(this);
+        } catch (RuntimeException e) {
+            ClaudeCompanion.LOG.warn("Claude Companion watch camera failed to tick", e);
+        }
         if (ticks % 20 == 0) presence();
     }
 
@@ -260,6 +267,7 @@ public final class BotManager {
     }
 
     public void shutdown() {
+        watch.shutdown();
         for (Bot b : bots.values()) {
             b.session.close();
             ServerPlayer p = b.player();
@@ -303,7 +311,7 @@ public final class BotManager {
     // Commands
 
     public static final List<String> COMMANDS = List.of("spawn", "despawn", "goal", "bot");
-    public static final List<String> BOT_SUBS = List.of("help", "status", "stop", "new", "follow", "stay", "guard", "model", "effort", "skin");
+    public static final List<String> BOT_SUBS = List.of("help", "status", "stop", "new", "follow", "stay", "guard", "watch", "model", "effort", "skin");
 
     public static boolean isCommand(String first) {
         return COMMANDS.contains(first);
@@ -334,6 +342,7 @@ public final class BotManager {
                     bots.remove(player.getUUID());
                 }
                 napping.remove(player.getUUID());
+                watch.botGone(r.uuid, r.name + " left, back to your own view.");
                 ServerPlayer p = server.getPlayerList().getPlayer(r.uuid);
                 if (p != null) removePlayer(p, "dismissed");
                 info(player, r.name + " left. Their items and memory are kept, /claude spawn brings them back.");
@@ -484,6 +493,10 @@ public final class BotManager {
                 help(player);
                 return;
             }
+            case "watch", "pov", "view", "spectate" -> {
+                watch(player, r, raw.length > 1 ? raw[1] : null);
+                return;
+            }
             case "skin" -> {
                 if (r == null) {
                     info(player, "Spawn a companion first with /claude spawn.");
@@ -555,6 +568,52 @@ public final class BotManager {
         }
     }
 
+    /**
+     * /claude bot watch [name|off]: the player sees through a companion's eyes in spectator mode. Without a name it is
+     * their own companion; any allowed player may name another one.
+     */
+    private void watch(ServerPlayer player, Record own, String arg) {
+        Watch.Saved now = watch.of(player.getUUID());
+        if (arg != null && java.util.Set.of("off", "stop", "no", "false", "back").contains(arg.toLowerCase(Locale.ROOT))) {
+            if (now == null) info(player, "You are not watching anyone.");
+            else watch.stop(player, "Back to your own view.");
+            return;
+        }
+        Record r = own;
+        if (arg != null) {
+            r = null;
+            synchronized (records) {
+                for (Record x : records) if (x.active && x.name.equalsIgnoreCase(arg)) r = x;
+            }
+            if (r == null) {
+                info(player, "No companion called " + arg + " is in this world.");
+                return;
+            }
+        }
+        if (r == null || !r.active) {
+            info(player, "Spawn a companion first with /claude spawn.");
+            return;
+        }
+        if (now != null && now.bot.equals(r.uuid)) {
+            watch.stop(player, "Back to your own view.");
+            return;
+        }
+        ServerPlayer p = server.getPlayerList().getPlayer(r.uuid);
+        if (p == null || !p.isAlive()) {
+            info(player, r.name + " is not in the world right now, try again in a moment.");
+            return;
+        }
+        if (player.isSleeping()) {
+            info(player, "Wake up first.");
+            return;
+        }
+        watch.start(player, p);
+        info(player, "Watching through " + r.name + "'s eyes. Sneak or /claude bot watch off to come back where you were.");
+        Bot b = byPlayer(r.uuid);
+        if (b != null) b.session.event(player.getGameProfile().getName() + " is now watching you play through your eyes (spectator camera, they see what you see). "
+                + "Keep doing what you were doing.", false);
+    }
+
     /** Changes the companion's skin and brings it back in so every client sees it. Player names are looked up at Mojang first. */
     private void setSkin(ServerPlayer player, Record r, String skin) {
         if (!Skins.isPlayerName(skin)) {
@@ -616,6 +675,7 @@ public final class BotManager {
         info(player, "/claude bot model <sonnet|haiku|...> and /claude bot effort <low|medium|...> pick their brain.");
         info(player, "/claude bot skin <claude|none|player name> changes their skin.");
         info(player, "/claude bot status|stop|follow|stay|new, and /claude bot guard [off] to make them your bodyguard.");
+        info(player, "/claude bot watch shows the game through their eyes, sneak or /claude bot watch off to come back.");
     }
 
     private static void info(ServerPlayer p, String text) {
