@@ -96,7 +96,7 @@ final class Actions {
 
     static BlockPos nearestTable(ServerPlayer p, int radius) {
         List<BlockPos> l = findBlocks(p, s -> s.getBlock() instanceof CraftingTableBlock
-                || BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath().contains("crafting_table"), radius, 1, null);
+                || BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath().contains("crafting_table") || BuiltInRegistries.BLOCK.getKey(s.getBlock()).getPath().endsWith("_workbench"), radius, 1, null);
         return l.isEmpty() ? null : l.get(0);
     }
 

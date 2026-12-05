@@ -145,7 +145,11 @@ public final class BotTools {
                             + "and does the exact hits TFC's rules ask for (planned for you). With weld true it welds two hot pieces with flux instead (double ingots for a metal anvil). "
                             + "The piece must be hot enough (heat it in a charcoal forge until it says can work / can weld).",
                     props("target", "string", "What to make, like pickaxe_head, copper_sheet, copper_rod (part of the result id).",
-                            "item", "string", "The metal piece to work, default any ingot.", "weld", "boolean", "true to weld two pieces instead.")));
+                            "item", "string", "The metal piece to work, default any ingot.", "weld", "boolean", "true to weld two pieces instead.", "count", "integer", "How many to make in a row, default 1 (a metal anvil is 7 double ingots crafted XXX / X / XXX).")));
+            a.add(tool("alloy", "TerraFirmaCraft alloys: works out how many of each ore, nugget or ingot you carry go into your small vessel so it melts into the alloy "
+                            + "(bronze, bismuth_bronze, black_bronze, brass, rose_gold, sterling_silver...) within TFC's exact percentages, and puts them in. "
+                            + "Also for a plain metal (copper) it only puts pieces that melt into it. metal list shows every alloy and its ranges.",
+                    props("metal", "string", "The alloy or metal, like bronze, or list.", "ingots", "integer", "How many ingots worth at most, default as much as fits.")));
             a.add(tool("charcoal_pit", "TerraFirmaCraft charcoal: digs a 1x1 hole, fills a log pile with up to 16 of your logs, lights it and covers it with dirt. "
                             + "About 18 in game hours later call it again nearby and it digs the charcoal out. Needs logs, a dirt block and a firestarter.", props()));
             a.add(tool("forge", "TerraFirmaCraft charcoal forge: builds one (7 charcoal as a pile, stone/cobble/brick below and on the 4 sides, sky above) "
@@ -200,7 +204,7 @@ public final class BotTools {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
                     "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
-                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook", "screen", "cast", "smith", "charcoal_pit", "forge" -> true;
+                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook", "screen", "cast", "smith", "charcoal_pit", "forge", "alloy" -> true;
             default -> false;
         };
     }
@@ -595,7 +599,11 @@ public final class BotTools {
                 java.util.function.Predicate<net.minecraft.world.item.ItemStack> in = q.isEmpty()
                         ? s -> !s.isEmpty() && !Inv.id(s.getItem()).contains("mold") && (Inv.id(s.getItem()).contains("ingot") || Inv.id(s.getItem()).contains("bloom"))
                         : Inv.itemFilter(q);
-                return new Tfc.Smith(t, in, weld);
+                return new Tfc.Smith(t, in, weld).times(clamp(integer(a, "count", 1), 1, 32));
+            }
+            case "alloy" -> {
+                if (!Tfc.loaded()) return new Err("alloy needs TerraFirmaCraft.");
+                return Tfc.alloy(p, str(a, "metal", "list").trim(), integer(a, "ingots", 0));
             }
             case "cast" -> {
                 if (!Tfc.loaded()) return new Err("cast needs TerraFirmaCraft.");
