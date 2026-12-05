@@ -68,10 +68,8 @@ final class Body {
                 why.append("block out of reach");
                 return -1;
             }
-            if (!started) {
-                started = true;
-                Inv.select(p, Inv.bestTool(p, s));
-            }
+            started = true;
+            holdTool(p, s);
             lookAt(p, Vec3.atCenterOf(pos));
             p.zza = 0;
             p.xxa = 0;
@@ -96,6 +94,26 @@ final class Body {
             return 0;
         }
 
+        /**
+         * The best tool for the block, every tick: a fight in between puts the sword in the hand, and digging on with
+         * it is slow and wears it down. With no fitting tool it digs with something that does not wear.
+         */
+        private static void holdTool(ServerPlayer p, BlockState s) {
+            var inv = p.getInventory();
+            int best = Inv.bestTool(p, s);
+            if (best >= 0) {
+                if (best != inv.selected) Inv.select(p, best);
+                return;
+            }
+            if (!inv.getItem(inv.selected).isDamageableItem()) return;
+            for (int i = 0; i < 9; i++) {
+                if (!inv.getItem(i).isDamageableItem()) {
+                    inv.selected = i;
+                    return;
+                }
+            }
+        }
+
         /** Ground it digs out is remembered so fill_holes can put it back later. Trees and plants are not holes. */
         private void remember(ServerPlayer p, BlockState s) {
             if (s.is(net.minecraft.tags.BlockTags.LOGS) || s.is(net.minecraft.tags.BlockTags.LEAVES) || s.getCollisionShape(p.serverLevel(), pos).isEmpty()) return;
@@ -115,8 +133,14 @@ final class Body {
 
     /** Right clicks a block face, optionally sneaking so the held block is placed instead of opening the target. */
     static InteractionResult useOn(ServerPlayer p, BlockPos target, Direction face, boolean sneak) {
+        return useOn(p, target, face, sneak, null);
+    }
+
+    /** Same, turned to the given compass direction while clicking, which is how stairs and doors get their facing. */
+    static InteractionResult useOn(ServerPlayer p, BlockPos target, Direction face, boolean sneak, Direction turn) {
         Vec3 hit = Vec3.atCenterOf(target).add(face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
         lookAt(p, hit);
+        if (turn != null) setRot(p, turn.toYRot(), p.getXRot());
         boolean was = p.isShiftKeyDown();
         p.setShiftKeyDown(sneak);
         try {
@@ -138,6 +162,14 @@ final class Body {
 
     /** Places the held block at pos by clicking a solid neighbour. Returns an error or null. */
     static String place(ServerPlayer p, BlockPos pos) {
+        return place(p, pos, null, false);
+    }
+
+    /**
+     * Places the held block, facing turn (stairs climb that way) when not null. Upright clicks the block below when
+     * there is one, so logs stand like posts instead of lying on their side.
+     */
+    static String place(ServerPlayer p, BlockPos pos, Direction turn, boolean upright) {
         ServerLevel lvl = p.serverLevel();
         if (!lvl.getBlockState(pos).canBeReplaced()) return "something is already there";
         if (p.getBoundingBox().intersects(new net.minecraft.world.phys.AABB(pos))) return "I am standing there";
@@ -158,8 +190,16 @@ final class Body {
             }
         }
         if (support == null) return "nothing solid next to it to place against";
+        if (upright) {
+            BlockPos n = pos.below();
+            BlockState ns = lvl.getBlockState(n);
+            if (!ns.canBeReplaced() && !ns.getCollisionShape(lvl, n).isEmpty()) {
+                support = n;
+                bestFace = Direction.UP;
+            }
+        }
         ItemStack before = p.getMainHandItem().copy();
-        InteractionResult r = useOn(p, support, bestFace, true);
+        InteractionResult r = useOn(p, support, bestFace, true, turn);
         if (lvl.getBlockState(pos).canBeReplaced()) {
             return "placing failed (" + r + ")" + (before.isEmpty() ? ", my hand is empty" : "");
         }

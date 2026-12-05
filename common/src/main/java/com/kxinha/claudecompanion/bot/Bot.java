@@ -33,6 +33,8 @@ public final class Bot {
     final Nav nav = new Nav();
     final BotSession session;
 
+    /** An action that shows no progress for this long fails by itself, so Claude replans instead of waiting on it. */
+    static final int STALL_TICKS = 45 * 20;
     /** Current action, null when idle. Read from tool threads, written on the server thread. */
     volatile Action action;
     private final List<Action> finished = new ArrayList<>();
@@ -387,6 +389,12 @@ public final class Bot {
             if (!(a instanceof Actions.Follow)) lastOwnActionMs = System.currentTimeMillis();
             a.ticks++;
             a.tick(this, p);
+            if (tickCount % 20 == 0 && !a.done() && a.watched() && a.stalled(p, 20, STALL_TICKS)) {
+                a.cleanup(this, p);
+                a.fail("stopped by itself, nothing changed for " + STALL_TICKS / 20 + " seconds" + (a.status.isEmpty() ? "" : " (stuck at " + a.status + ")")
+                        + ". Now at " + Actions.here(p) + ". Do not repeat the same call: pick another target or spot, go around or dig through "
+                        + "what blocks the way, or get what is missing first" + a.gained(p));
+            }
             return;
         }
         if (followsWhenIdle()) {

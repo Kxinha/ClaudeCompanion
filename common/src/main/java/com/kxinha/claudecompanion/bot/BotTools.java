@@ -88,16 +88,21 @@ public final class BotTools {
                         "positions", "string", "Instead of corners, any list of x,y,z spots, for example \"10,64,5 11,64,5 12,65,5\". "
                                 + "Use it for shapes that are not boxes (stairs, arches, letters, a door frame) instead of many place_block calls."),
                 "item"));
-        a.add(tool("build_house", "Build a whole house in one go: picks the flattest open ground in front of you and clears it, fixes the floor, "
-                        + "walls with a doorway, glass windows if you carry glass, "
-                        + "a flat roof, the door, and a bed, crafting table, furnace and chest inside if you carry them, plus torches. Picks the material you have most of (planks, stone, logs...). "
-                        + "Without coordinates it builds right in front of you with the door facing you. Far better than place_block one by one.",
-                props("width", "integer", "5 to 15, default 7.", "depth", "integer", "5 to 15, default 7.",
-                        "height", "integer", "Wall height 3 to 5, default 3.",
+        a.add(tool("build_house", "Build a whole house in one go, like a player would. The default cabin has log corner posts, plank walls with glass "
+                        + "windows if you carry glass, a pitched roof of stairs with an overhang and gable ends, a door, and a bed, crafting table, furnace "
+                        + "and chest inside if you carry them, plus torches. It gets its own wood: cuts nearby trees (never logs of buildings), crafts "
+                        + "planks, stairs and the door, so you do not have to gather first. It picks the flattest open ground in front of you, "
+                        + "clears it and fixes the floor, and takes away any scaffolding at the end. Without coordinates it builds right in front of you "
+                        + "with the door facing you. Far better than place_block or build one by one. Big houses take a few minutes; wait for it. "
+                        + "If it stops, call it again with the same x, y, z and size to finish it (done blocks are skipped).",
+                props("width", "integer", "5 to 21, default 7.", "depth", "integer", "5 to 21, default 7.",
+                        "height", "integer", "Wall height 3 to 6, default 3 (4 for houses 11 wide or more).",
                         "x", "integer", "Optional corner X (the lowest x and z corner).", "y", "integer", "Optional ground Y (where you stand inside).", "z", "integer", "Optional corner Z.",
                         "door", "string", "Side with the door: north, south, east or west. Default facing you.",
-                        "material", "string", "Block for floor and walls, default what you have most of.",
-                        "roof", "string", "Block for the roof, default the same or another you have enough of.",
+                        "style", "string", "cabin (default, pitched stair roof and log posts) or simple (flat roofed box from blocks you carry, quickest).",
+                        "material", "string", "Block for floor and walls, default planks for a cabin, what you have most of for simple.",
+                        "roof", "string", "Block for the whole roof, default stairs on the slopes for a cabin.",
+                        "gather", "boolean", "Cut trees and craft the missing wood by yourself, default true.",
                         "windows", "boolean", "Glass windows when you carry glass, default true.",
                         "torches", "boolean", "Torches inside when you carry them, default true.")));
         a.add(tool("light_area", "Place torches on the ground around you wherever it is dark, spread about 7 blocks apart, so monsters stop spawning there. "
@@ -507,8 +512,12 @@ public final class BotTools {
                 Integer x = a.has("x") ? integer(a, "x", 0) : null, y = a.has("y") ? integer(a, "y", 0) : null, z = a.has("z") ? integer(a, "z", 0) : null;
                 if ((x == null) != (z == null)) return new Err("Give both x and z for the corner, or neither to build in front of you.");
                 if (x != null && Math.hypot(x - p.getX(), z - p.getZ()) > 48) return new Err("That corner is more than 48 blocks away, go_to there first.");
-                Object o = Plans.house(b, p, x, y, z, clamp(integer(a, "width", 7), 5, 15), clamp(integer(a, "depth", 7), 5, 15), clamp(integer(a, "height", 3), 3, 5),
-                        str(a, "door", "").toLowerCase(Locale.ROOT), str(a, "material", ""), str(a, "roof", ""), bool(a, "windows", true), bool(a, "torches", true));
+                int wd = clamp(integer(a, "width", 7), 5, 21), dp = clamp(integer(a, "depth", 7), 5, 21);
+                String style = str(a, "style", "cabin").toLowerCase(Locale.ROOT);
+                boolean cabin = !style.equals("simple") && !style.equals("box") && !style.equals("flat");
+                Object o = Plans.house(b, p, x, y, z, wd, dp, clamp(integer(a, "height", Math.min(wd, dp) >= 11 ? 4 : 3), 3, 6),
+                        str(a, "door", "").toLowerCase(Locale.ROOT), str(a, "material", ""), str(a, "roof", ""), bool(a, "windows", true), bool(a, "torches", true),
+                        cabin, bool(a, "gather", true));
                 return o instanceof String msg ? new Err(msg) : o;
             }
             case "farm" -> {
