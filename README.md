@@ -4,6 +4,8 @@ Talk to [Claude Code](https://code.claude.com/docs/en/overview) from the Minecra
 
 Claude becomes your in game guide and servant. It sees where you are, what you carry and what is around you, it knows the recipes and mods of your pack, and it can run any command with operator power. It also keeps the same persistent memory it has in your normal `claude` sessions, so it remembers you between worlds.
 
+Since 1.20.0 it **holds its own in a Nether fortress**. Against wither skeletons it keeps the shield up and only swings right after they strike, turns to the one closest, and in a crowd walls itself into a two high nook they cannot enter. It never kills a blaze over lava (the rod would burn), picks rods up before fireball fire burns them, runs the last stretch to its shelter by the spawner, punches out fire, and keeps a gold piece on so piglins stay calm. `barter` now trades with every free piglin at once.
+
 Since 1.19.0 the companion **has every step to finish vanilla Minecraft on its own** (each step tested on its own, not yet one full run). It gets obsidian by pouring water on lava, builds and lights a Nether portal, walks through portals, finds a Nether fortress and hunts blazes from a small shelter it builds next to the spawner, throws eyes of ender to find the stronghold, fills the End portal, and fights the Ender Dragon: it shoots the crystals with a bow (lobbed arrows for the tall towers, breaking only the iron bars in the way for caged ones), wears a carved pumpkin against endermen and saves itself from long falls with a water bucket.
 
 Since 1.18.1 it also **mixes alloys** (bronze and every other TFC and TFG alloy) by TFC's own percentages, melts a solid vessel again in the forge before casting, welds or smiths several pieces in a row and makes its own metal anvil.
@@ -334,6 +336,8 @@ Every Minecraft version and loader is its own small Gradle project. They all com
 | `1.21.1/fabric/` | Fabric entry point, also used by Quilt, Fabric Loom 1.19 |
 
 ## Tested
+
+Version 1.20.0 was tested on the same vanilla Forge 1.20.1 server. In a 30 minute `blaze_rods` run in the seed 12345 fortress it reached 6 of 7 rods without dying, killing 11 blazes and 6 wither skeletons (the run was cut short before the last rod). Earlier runs that day died to wither skeletons or blaze fire, so it is better but not yet sure. `barter` with 3 piglins traded 64 gold ingots in about 6 minutes (one piglin at a time took 6.5 minutes for 26) and kept its gold boots on when it got iron boots back. The other jars were built, not retested.
 
 Version 1.19.0 was tested on a vanilla Forge 1.20.1 server (seed 12345) with scripted turns. `nether_portal` made 10 obsidian from a lava pool, built and lit the portal and `use_portal` went to the Nether and back. `explore` with `looking_for fortress` found a fortress 331 blocks away. `blaze_rods` built its shelter by the spawner and got up to 4 rods in one life (wither skeletons and fire still kill it at times). `find_stronghold` followed the eyes to the stronghold, found the portal room and opened the End portal. `fight_dragon` broke all crystals, including caged ones, and killed the Ender Dragon (advancement Free the End). A fall from y 175 was stopped by a water bucket at full health. The other jars were built, not retested.
 

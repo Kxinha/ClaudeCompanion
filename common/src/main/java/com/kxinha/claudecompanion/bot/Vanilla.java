@@ -756,6 +756,9 @@ final class Vanilla {
      * waits near it so it spawns blazes, and kills them until it has enough rods.
      */
     static final class BlazeRods extends Action {
+        /** Running the last stretch to its shelter: set every tick. */
+        private boolean nearCamp;
+        private final java.util.Set<BlockPos> badSpots = new java.util.HashSet<>();
         private final int want;
         private BlockPos spawner;
         private Action sub;
@@ -791,9 +794,12 @@ final class Vanilla {
                 sub = null;
                 return;
             }
+            nearCamp = camp != null && !camp.inside && camp.near(p);
             // Rods on the ground first, before they burn or despawn; from the shelter only once things are quiet.
-            var rods = camp != null && !camp.quiet(p) ? List.<net.minecraft.world.entity.item.ItemEntity>of()
-                    : lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(camp != null ? 12 : 20),
+            // Fireballs leave fire on the floor that burns dropped rods, so out of the shelter they are picked up right away.
+            boolean holdPlace = camp != null && camp.inside && !camp.quiet(p) || p.getHealth() <= 8;
+            var rods = holdPlace ? List.<net.minecraft.world.entity.item.ItemEntity>of()
+                    : lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(camp != null && camp.inside ? 12 : 20),
                     e -> e.isAlive() && e.getItem().is(Items.BLAZE_ROD) && !lvl.getFluidState(e.blockPosition()).is(FluidTags.LAVA));
             if (!rods.isEmpty()) {
                 var it = rods.get(0);
@@ -815,6 +821,13 @@ final class Vanilla {
                     status = camp.status + ", " + have + "/" + want + " rods";
                     if (camp.killsSeen()) idle = 0;
                     if (++idle > 20 * 180) fail("waited 3 minutes in my shelter at the spawner and no blaze came (" + have + " rods). Light levels or a block over the spawner can stop it");
+                    return;
+                }
+                // Knocked about or blocked just short of it: another spot nearby usually works.
+                badSpots.add(camp.at);
+                Camp other = badSpots.size() <= 4 ? Camp.at(p, spawner, badSpots) : null;
+                if (other != null) {
+                    camp = other;
                     return;
                 }
                 session(b, "Shelter at the spawner did not work (" + err + "), fighting in the open.");
@@ -857,8 +870,13 @@ final class Vanilla {
         }
 
         @Override
+        boolean resumesAfterPillar() {
+            return true;
+        }
+
+        @Override
         boolean ownsCombat() {
-            return camp != null && camp.inside;
+            return camp != null && (camp.inside || nearCamp);
         }
 
         private static void session(Bot b, String msg) {
@@ -1758,6 +1776,10 @@ final class Vanilla {
 
         /** A shelter spot 3 to 6 blocks from the spawner with a clear line to it, or null. */
         static Camp at(ServerPlayer p, BlockPos spawner) {
+            return at(p, spawner, java.util.Set.of());
+        }
+
+        static Camp at(ServerPlayer p, BlockPos spawner, java.util.Set<BlockPos> avoid) {
             if (Inv.count(p, Inv.JUNK) < 12) return null;
             ServerLevel lvl = p.serverLevel();
             World w = new World(lvl);
@@ -1765,7 +1787,7 @@ final class Vanilla {
             double bd = Double.MAX_VALUE;
             for (BlockPos c : BlockPos.betweenClosed(spawner.offset(-6, -3, -6), spawner.offset(6, 2, 6))) {
                 double d = Math.sqrt(c.distSqr(spawner));
-                if (d < 3 || d > 6.5 || !w.standable(c.getX(), c.getY(), c.getZ()) || !w.passable(c.getX(), c.getY() + 2, c.getZ())) continue;
+                if (avoid.contains(c) || d < 3 || d > 6.5 || !w.standable(c.getX(), c.getY(), c.getZ()) || !w.passable(c.getX(), c.getY() + 2, c.getZ())) continue;
                 if (!lvl.getBlockState(c.below()).isFaceSturdy(lvl, c.below(), Direction.UP)) continue;
                 Vec3 eye = new Vec3(c.getX() + 0.5, c.getY() + 1.62, c.getZ() + 0.5);
                 var hit = lvl.clip(new net.minecraft.world.level.ClipContext(eye, Vec3.atCenterOf(spawner),
@@ -1794,6 +1816,11 @@ final class Vanilla {
             return k;
         }
 
+        /** Within the last stretch to the shelter spot, where it runs instead of stopping to fight. */
+        boolean near(ServerPlayer p) {
+            return p.distanceToSqr(at.getX() + 0.5, at.getY(), at.getZ() + 0.5) < 20 * 20 && p.getHealth() > 8;
+        }
+
         /** No blaze close, none glowing, healthy: it may step out for rods. */
         boolean quiet(ServerPlayer p) {
             if (p.getHealth() < 14 || Fight.chargingBlaze(p) != null) return false;
@@ -1814,11 +1841,27 @@ final class Vanilla {
         String tick(Bot b, ServerPlayer p) {
             ServerLevel lvl = p.serverLevel();
             double ox = at.getX() + 0.5 - p.getX(), oz = at.getZ() + 0.5 - p.getZ();
-            inside = ox * ox + oz * oz < 0.5 && Math.abs(p.getY() - at.getY()) < 0.6;
+            inside = ox * ox + oz * oz < (inside ? 2.0 : 1.0) && Math.abs(p.getY() - at.getY()) < 0.6;
             if (!inside) {
                 status = "going into my shelter spot " + Actions.fmt(at);
                 if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.near(at.getX() + 0.5, at.getY(), at.getZ() + 0.5, 0.4), true);
                 Nav.St st = b.nav.tick(p);
+                if (near(p)) {
+                    // The last stretch is a run, like a player does it: stopping for every fight there never ends.
+                    // Only a melee mob right on it gets a hit to push it away.
+                    b.combatTick = b.tickCount;
+                    if (p.getFoodData().getFoodLevel() > 6) p.setSprinting(true);
+                    var close = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, p.getBoundingBox().inflate(3),
+                            m -> m.isAlive() && m.getTarget() == p && !(m instanceof Blaze) && Fight.reach(p, m) <= Fight.REACH);
+                    if (!close.isEmpty() && p.getAttackStrengthScale(0.5f) >= 0.95f) {
+                        if (p.isUsingItem()) p.stopUsingItem();
+                        Fight.holdWeapon(p);
+                        Body.lookAt(p, close.get(0));
+                        Fight.noSweep(p, close.get(0));
+                        p.attack(close.get(0));
+                        p.swing(InteractionHand.MAIN_HAND, true);
+                    }
+                }
                 if (st == Nav.St.FAILED || ++navTicks > 20 * 150) return "could not get to the shelter spot";
                 return null;
             }
@@ -1962,6 +2005,9 @@ final class Vanilla {
                 todo.add(at.relative(d).above());
             }
             todo.add(at.above(2));
+            // A roof over the open cell too: wither skeletons (2.4 tall) cannot stand in a 2 high gap, so they stay a
+            // cell further out, past their 1.6 block reach, while a sword reaches 3.
+            if (open != null) todo.add(at.relative(open).above(2));
             // Corners last: a mob there is 1.41 blocks away, inside a wither skeleton's 1.6 block melee reach.
             for (int[] c : new int[][] {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}) {
                 todo.add(at.offset(c[0], 0, c[1]));
@@ -1999,8 +2045,10 @@ final class Vanilla {
                 var foes = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, p.getBoundingBox().inflate(10),
                         m -> m.isAlive() && m.getTarget() == p && !(m instanceof net.minecraft.world.entity.monster.Blaze));
                 quiet = foes.isEmpty() ? quiet + 1 : 0;
-                if (p.getHealth() <= 8 && Inv.count(p, Inv.JUNK) > 0) {
-                    // Too low to keep trading hits: close the front and heal.
+                boolean blazeSees = !lvl.getEntitiesOfClass(Blaze.class, p.getBoundingBox().inflate(16),
+                        m -> m.isAlive() && m.getTarget() == p && m.hasLineOfSight(p)).isEmpty();
+                if ((p.getHealth() <= 8 || blazeSees) && Inv.count(p, Inv.JUNK) > 0) {
+                    // Too low to keep trading hits, or a blaze shooting through the open side: close the front.
                     todo.add(0, at.relative(open).above());
                     todo.add(0, at.relative(open));
                     open = null;
