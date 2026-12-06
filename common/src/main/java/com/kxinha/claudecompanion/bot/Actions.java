@@ -345,6 +345,8 @@ final class Actions {
         private BreakAt unpile;
         private String tail = "";
 
+        private int lavaSkipped;
+
         Mine(Predicate<BlockState> filter, String what, int want, int radius, boolean force) {
             super("mine");
             this.filter = filter;
@@ -430,7 +432,24 @@ final class Actions {
                         });
                         if (cand.isEmpty() && before > 0) return;
                     }
+                    if (!force && !cand.isEmpty()) {
+                        // Digging a block that touches lava lets the lava flow in, onto the bot that walks there for the drop.
+                        World lw = new World(lvl);
+                        int before = cand.size();
+                        cand.removeIf(c -> {
+                            if (!lw.touchesLava(c.getX(), c.getY(), c.getZ())) return false;
+                            skip.add(c.asLong());
+                            lavaSkipped++;
+                            return true;
+                        });
+                        if (cand.isEmpty() && before > 0) return;
+                    }
                     if (cand.isEmpty()) {
+                        if (mined == 0 && lavaSkipped > 0) {
+                            fail("every " + what + " in reach touches lava (" + lavaSkipped + " blocks), digging them would let the lava in. "
+                                    + "Pour water on the lava first, or block it, or pass force true if you are sure");
+                            return;
+                        }
                         if (mined > 0) ok("mined " + mined + " " + what + ", no more within " + radius + " blocks." + gained(p));
                         else fail("no " + what + " found within " + radius + " blocks of " + here(p) + " (only loaded chunks are searched)."
                                 + " Next, explore with looking_for " + what + " to search farther" + (radius < 96 ? ", or mine again with radius 96" : "")
