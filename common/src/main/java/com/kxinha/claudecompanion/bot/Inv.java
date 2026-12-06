@@ -250,9 +250,32 @@ final class Inv {
     }
 
     /** Wears better armor found in the inventory. Returns what was put on, or null. */
+    private static boolean isGold(ItemStack s) {
+        return s.getItem() instanceof ArmorItem a && a.getMaterial() == net.minecraft.world.item.ArmorMaterials.GOLD;
+    }
+
     static String equipBestArmor(ServerPlayer p) {
         String changed = null;
+        // In the Nether one gold piece keeps the piglins calm: never swap the last one off, and put one on if carried.
+        boolean nether = p.serverLevel().dimension() == net.minecraft.world.level.Level.NETHER;
+        EquipmentSlot keepGold = null;
+        if (nether) {
+            for (EquipmentSlot slot : ARMOR) if (isGold(p.getItemBySlot(slot))) keepGold = slot;
+            if (keepGold == null) {
+                for (int i = 0; i < 36 && keepGold == null; i++) {
+                    ItemStack s = p.getInventory().getItem(i);
+                    if (isGold(s)) {
+                        EquipmentSlot slot = ((ArmorItem) s.getItem()).getEquipmentSlot();
+                        p.getInventory().setItem(i, p.getItemBySlot(slot).copy());
+                        p.setItemSlot(slot, s.copy());
+                        keepGold = slot;
+                        changed = id(s.getItem());
+                    }
+                }
+            }
+        }
         for (EquipmentSlot slot : ARMOR) {
+            if (slot == keepGold) continue;
             ItemStack worn = p.getItemBySlot(slot);
             // A carved pumpkin is worn on purpose in the End (endermen stay calm): leave it there.
             if (slot == EquipmentSlot.HEAD && worn.is(net.minecraft.world.item.Items.CARVED_PUMPKIN)

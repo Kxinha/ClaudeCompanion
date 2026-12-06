@@ -1644,11 +1644,11 @@ final class Vanilla {
 
     /**
      * Piglin bartering: with a gold armor piece on, walks up to an adult piglin and tosses it one gold ingot, waits while
-     * it looks the ingot over (6 seconds) and picks up what it throws back. Ender pearls come about 1 in 20.
+     * it looks the ingot over (6 seconds) and picks up what it throws back. Ender pearls come about 1 in 46 (2 to 4 each).
      */
     static final class Barter extends Action {
         private final int ingots;
-        private int given, wait;
+        private int given, wait, goldStart;
         private net.minecraft.world.entity.monster.piglin.Piglin piglin;
         private final java.util.Map<String, Integer> got = new java.util.LinkedHashMap<>();
         private int before = -1;
@@ -1666,54 +1666,65 @@ final class Vanilla {
         @Override
         void tick(Bot b, ServerPlayer p) {
             ServerLevel lvl = p.serverLevel();
-            if (before < 0) before = Inv.count(p, st -> st.is(Items.ENDER_PEARL));
+            if (before < 0) {
+                before = Inv.count(p, st -> st.is(Items.ENDER_PEARL));
+                goldStart = Inv.count(p, st -> st.is(Items.GOLD_INGOT));
+            }
+            // Ingots it walks over come back into the inventory: count what really left it.
+            given = Math.max(0, goldStart - Inv.count(p, st -> st.is(Items.GOLD_INGOT)));
             boolean gold = false;
             for (ItemStack a : p.getArmorSlots()) if (a.getItem() instanceof net.minecraft.world.item.ArmorItem ai && ai.getMaterial() == net.minecraft.world.item.ArmorMaterials.GOLD) gold = true;
             if (!gold) {
                 fail("wear a gold armor piece first (gold boots: 4 ingots), or the piglins attack you");
                 return;
             }
-            if (wait > 0) {
-                // Pick up what it threw.
-                wait--;
-                var drops = lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(8),
-                        e -> e.isAlive() && !e.getItem().is(Items.GOLD_INGOT) && e.tickCount < 400);
-                if (!drops.isEmpty() && wait < 100) {
-                    var it = drops.get(0);
-                    if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.near(it.getX(), it.getY(), it.getZ(), 0.8), true);
-                    b.nav.tick(p);
-                } else if (piglin != null) {
-                    Body.lookAt(p, piglin);
-                }
-                return;
-            }
+            // Every calm piglin with a free off hand can admire an ingot at once (6 s each): keep as many ingots
+            // on the ground as there are free piglins, and pick up what they throw back in between.
             int pearls = Inv.count(p, st -> st.is(Items.ENDER_PEARL)) - before;
-            if (given >= ingots || Inv.count(p, st -> st.is(Items.GOLD_INGOT)) == 0) {
+            var calm = lvl.getEntitiesOfClass(net.minecraft.world.entity.monster.piglin.Piglin.class, p.getBoundingBox().inflate(16),
+                    e -> e.isAlive() && e.isAdult() && e.getTarget() == null);
+            int busy = 0;
+            net.minecraft.world.entity.monster.piglin.Piglin free = null;
+            for (var pg : calm) {
+                if (!pg.getOffhandItem().isEmpty()) busy++;
+                else if (free == null || pg.distanceTo(p) < free.distanceTo(p)) free = pg;
+            }
+            int lying = lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(10),
+                    e -> e.isAlive() && e.getItem().is(Items.GOLD_INGOT)).size();
+            var drops = lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(10),
+                    e -> e.isAlive() && !e.getItem().is(Items.GOLD_INGOT) && e.tickCount > 10 && e.tickCount < 4000);
+            boolean outOfGold = given >= ingots || Inv.count(p, st -> st.is(Items.GOLD_INGOT)) == 0;
+            status = "bartering with " + calm.size() + " piglins, " + given + "/" + ingots + " ingots, " + pearls + " pearls";
+            wait = outOfGold && busy == 0 && lying == 0 && drops.isEmpty() ? wait + 1 : 0;
+            if (wait > 60) {
                 ok("bartered " + given + " gold ingots, got " + pearls + " ender pearls" + (given < ingots ? " (out of gold)" : ""));
                 return;
             }
-            if (piglin == null || !piglin.isAlive() || piglin.distanceTo(p) > 32) {
-                piglin = null;
-                for (var pg : lvl.getEntitiesOfClass(net.minecraft.world.entity.monster.piglin.Piglin.class, p.getBoundingBox().inflate(32),
-                        e -> e.isAlive() && e.isAdult() && e.getTarget() == null)) {
-                    if (piglin == null || pg.distanceTo(p) < piglin.distanceTo(p)) piglin = pg;
-                }
-                if (piglin == null) {
-                    fail("no calm adult piglin within 32 blocks (they live in crimson forests and nether wastes, not in warped forests). Got " + pearls + " pearls");
-                    return;
-                }
+            if (calm.isEmpty() && !outOfGold) {
+                if (ticks > 200) fail("no calm adult piglin within 16 blocks (they live in crimson forests and nether wastes, not in warped forests). Got " + pearls + " pearls");
+                return;
             }
-            status = "bartering with a piglin, " + given + "/" + ingots + " ingots, " + pearls + " pearls";
-            if (piglin.distanceTo(p) > 3) {
-                if (b.nav.state() != Nav.St.WORKING || ticks % 20 == 0) b.nav.go(PathSearch.near(piglin.getX(), piglin.getY(), piglin.getZ(), 2.5), true);
-                if (b.nav.tick(p) == Nav.St.FAILED && ticks > 600) fail("could not reach a piglin");
+            boolean toss = !outOfGold && free != null && lying < calm.size() - busy && ticks % 10 == 0;
+            if (toss && free.distanceTo(p) <= 3) {
+                b.nav.stop(p);
+                Body.lookAt(p, free);
+                for (ItemStack st : Inv.take(p, x -> x.is(Items.GOLD_INGOT), 1)) p.drop(st, false, true);
+                piglin = free;
+                return;
+            }
+            if (!drops.isEmpty() && !toss) {
+                var it = drops.get(0);
+                if (b.nav.state() != Nav.St.WORKING || ticks % 20 == 0) b.nav.go(PathSearch.near(it.getX(), it.getY(), it.getZ(), 0.8), true);
+                b.nav.tick(p);
+                return;
+            }
+            if (toss) {
+                if (b.nav.state() != Nav.St.WORKING || ticks % 20 == 0) b.nav.go(PathSearch.near(free.getX(), free.getY(), free.getZ(), 2.5), true);
+                if (b.nav.tick(p) == Nav.St.FAILED && ticks > 600 && given == 0) fail("could not reach a piglin");
                 return;
             }
             b.nav.stop(p);
-            Body.lookAt(p, piglin);
-            for (ItemStack st : Inv.take(p, x -> x.is(Items.GOLD_INGOT), 1)) p.drop(st, false, true);
-            given++;
-            wait = 160;
+            if (piglin != null && piglin.isAlive()) Body.lookAt(p, piglin);
         }
 
         @Override

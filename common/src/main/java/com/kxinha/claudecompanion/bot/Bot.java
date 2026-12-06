@@ -354,7 +354,7 @@ public final class Bot {
         if (tickCount % 10 == 0) loadout = loadout(p);
         watchHealth(p);
         if (tickCount % 40 == 0) watchAdvancements(p);
-        if (tickCount % 100 == 0) {
+        if (tickCount % 20 == 0) {
             String worn = Inv.equipBestArmor(p);
             if (worn != null) session.event("Put on " + worn.replace("minecraft:", ""), false);
             if (Config.botUseShield && Inv.equipShield(p)) session.event("Put a shield in my off hand, it goes up by itself in fights.", false);
