@@ -390,6 +390,7 @@ public final class Bot {
             return;
         }
 
+        if (Config.botDefend && Vanilla.deflectFireball(p)) return;
         if (Config.botDefend && canPause && defend(p)) return;
 
         if (a != null) {
@@ -1009,7 +1010,8 @@ public final class Bot {
             boolean threat = d <= 16 && (tg == p || tg != null && tg == o && m instanceof Enemy)
                     || m == hurtBy
                     || m == ownerHit && m instanceof Enemy && d <= 16
-                    || guarding && m instanceof Enemy && !(m instanceof net.minecraft.world.entity.monster.EnderMan && tg == null)
+                    || guarding && m instanceof Enemy && !(tg == null && (m instanceof net.minecraft.world.entity.NeutralMob
+                        || m instanceof net.minecraft.world.entity.monster.piglin.AbstractPiglin))
                         && m.distanceTo(o) <= 12 && d <= 20 && m.hasLineOfSight(o);
             if (threat) out.add(m);
         }
@@ -1077,6 +1079,8 @@ public final class Bot {
             if (path.equals(k) || path.endsWith("_" + k) && !k.equals("furnace")) return k;
         }
         if (path.endsWith("anvil")) return "anvil";
+        if (path.equals("nether_portal")) return "nether_portal";
+        if (path.equals("end_portal_frame") || path.equals("end_portal")) return "end_portal";
         // TerraFirmaCraft stations: workbench counts as a crafting table.
         if (path.endsWith("_workbench")) return "crafting_table";
         if (path.equals("firepit") || path.equals("grill") || path.equals("pot")) return "firepit";
@@ -1094,7 +1098,7 @@ public final class Bot {
             if (rec.places == null) rec.places = new ArrayList<>();
             for (BotManager.Place pl : rec.places) {
                 // Double chests and beds are two blocks: one entry.
-                if (pl.kind.equals(kind) && pl.dim.equals(dim) && Math.abs(pl.x - pos.getX()) + Math.abs(pl.y - pos.getY()) + Math.abs(pl.z - pos.getZ()) <= 1) {
+                if (pl.kind.equals(kind) && pl.dim.equals(dim) && Math.abs(pl.x - pos.getX()) + Math.abs(pl.y - pos.getY()) + Math.abs(pl.z - pos.getZ()) <= (kind.endsWith("_portal") ? 6 : 1)) {
                     if (note != null && !note.equals(pl.note)) {
                         pl.note = note;
                         placesDirty = true;
@@ -1480,6 +1484,7 @@ public final class Bot {
             h.add("dark here and you have no torches (coal or charcoal plus a stick make 4)");
         }
         if (p.isEyeInFluid(FluidTags.WATER) && !waterBreathing(p)) h.add("under water, air " + Math.max(0, p.getAirSupply()) + "/" + p.getMaxAirSupply());
+        Vanilla.dimensionHints(p, h);
         String next = nextStep(p);
         if (next != null) h.add("next step up the tech tree: " + next);
         return h.isEmpty() ? "" : "\n[Watch out: " + String.join("; ", h) + ".]";

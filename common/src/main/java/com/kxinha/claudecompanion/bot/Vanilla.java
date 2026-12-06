@@ -47,6 +47,37 @@ final class Vanilla {
         return s;
     }
 
+    /** Dangers of the Nether and the End a player keeps in mind. */
+    static void dimensionHints(ServerPlayer p, List<String> h) {
+        var dim = p.serverLevel().dimension();
+        if (dim == net.minecraft.world.level.Level.NETHER) {
+            boolean gold = false;
+            for (ItemStack a : p.getArmorSlots()) if (a.getItem() instanceof net.minecraft.world.item.ArmorItem ai && ai.getMaterial() == net.minecraft.world.item.ArmorMaterials.GOLD) gold = true;
+            if (!gold) h.add("Nether: piglins attack you on sight unless you wear at least one gold armor piece (gold boots are 4 ingots); never hit a zombified piglin, the whole group comes");
+            h.add("Nether: water does not work here, beds explode, lava is everywhere (look before you dig down or step off ledges); ghast fireballs get punched back by a hit, you do that by yourself");
+        } else if (dim == net.minecraft.world.level.Level.END) {
+            h.add("End: never look at endermen and never hit them unless ready; the edges drop into the void, which kills and loses all items");
+        }
+    }
+
+    /** A ghast fireball flying at it within reach: punch it back, the way players do. True while it handles one. */
+    static boolean deflectFireball(ServerPlayer p) {
+        for (var f : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.projectile.LargeFireball.class, p.getBoundingBox().inflate(6))) {
+            Vec3 v = f.getDeltaMovement(), to = p.getEyePosition().subtract(f.position());
+            if (v.lengthSqr() < 1e-4 || v.normalize().dot(to.normalize()) < 0.7) continue;
+            double d = to.length();
+            if (d > 4.2) {
+                Body.lookAt(p, f.position());
+                return true;
+            }
+            Body.lookAt(p, f.position());
+            p.attack(f);
+            p.swing(InteractionHand.MAIN_HAND);
+            return true;
+        }
+        return false;
+    }
+
     /** The way to the Ender Dragon once it has a diamond pickaxe, one step at a time. */
     static String endgame(ServerPlayer p) {
         int rods = Inv.count(p, st -> st.is(Items.BLAZE_ROD)), powder = Inv.count(p, st -> st.is(Items.BLAZE_POWDER)),
