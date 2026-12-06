@@ -241,6 +241,11 @@ final class Fight {
 
     // Shield
 
+    static boolean heavyHitter(LivingEntity t) {
+        return t instanceof net.minecraft.world.entity.monster.WitherSkeleton || t instanceof net.minecraft.world.entity.monster.Vindicator
+                || t instanceof net.minecraft.world.entity.monster.piglin.PiglinBrute || t instanceof net.minecraft.world.entity.monster.Ravager;
+    }
+
     static boolean hasShield(ServerPlayer p) {
         return Config.botUseShield && p.getOffhandItem().getItem() instanceof ShieldItem;
     }
@@ -501,7 +506,10 @@ final class Fight {
         double horiz = Math.hypot(dx, dz);
         boolean sees = p.hasLineOfSight(t);
         boolean inWater = p.isInWater();
-        boolean canCrit = !inWater && !p.onClimbable() && !p.isPassenger() && !p.hasEffect(MobEffects.BLINDNESS) && headroom(p);
+        // Hard melee hitters (a wither skeleton takes about a quarter of the health through iron per hit): a player
+        // keeps the shield up and only drops it for the swing, no jump crits that leave it open for the whole jump.
+        boolean heavy = hasShield(p) && heavyHitter(t);
+        boolean canCrit = !heavy && !inWater && !p.onClimbable() && !p.isPassenger() && !p.hasEffect(MobEffects.BLINDNESS) && headroom(p);
         float strength = p.getAttackStrengthScale(0.5f);
         double ticksLeft = (1 - strength) * p.getCurrentItemAttackStrengthDelay();
         if (strength >= 0.95f) c.readyTicks++;
@@ -560,7 +568,7 @@ final class Fight {
             brake(p);
             dodge(b, p, dx, dz);
             // Shield up while the swing charges, down again just before the jump hit.
-            guard(b, p, r <= REACH + 1.0 && ticksLeft > 7 || incoming(b, p, t, true));
+            guard(b, p, heavy ? !(strength >= 0.95f && r <= REACH && sees) : r <= REACH + 1.0 && ticksLeft > 7 || incoming(b, p, t, true));
             c.navFails = 0;
             return true;
         }
