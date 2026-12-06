@@ -254,6 +254,9 @@ final class Inv {
         String changed = null;
         for (EquipmentSlot slot : ARMOR) {
             ItemStack worn = p.getItemBySlot(slot);
+            // A carved pumpkin is worn on purpose in the End (endermen stay calm): leave it there.
+            if (slot == EquipmentSlot.HEAD && worn.is(net.minecraft.world.item.Items.CARVED_PUMPKIN)
+                    && p.serverLevel().dimension() == net.minecraft.world.level.Level.END) continue;
             int wornDef = worn.getItem() instanceof ArmorItem a ? a.getDefense() : 0;
             int best = -1;
             int bestDef = wornDef;
