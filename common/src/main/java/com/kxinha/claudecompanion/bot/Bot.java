@@ -79,6 +79,8 @@ public final class Bot {
     boolean combatUsing;
     /** Shield stays up until this tick, facing shieldFrom: an arrow is on its way. */
     int shieldUntil;
+    /** Heavy melee mob id to the tick its swing cooldown ends, seen from its last swing. */
+    final java.util.Map<Integer, Integer> swingWindow = new java.util.HashMap<>();
     /** Side it steps to when dodging arrows, flipped now and then. */
     int strafeDir = 1;
     /** Blocks still to put under itself while pillaring away from a crowd, and the spot it started from. */
@@ -752,6 +754,10 @@ public final class Bot {
         if (t != null && (!t.isAlive() || t.level() != p.level() || t.distanceTo(p) > 24 || fightTicks > 600)) {
             if (!t.isAlive()) {
                 session.event("Killed a " + t.getName().getString() + " that attacked us.", false);
+                if (DEBUG_HURT) System.out.printf(Locale.ROOT, "[cc-kill] %s at %.1f %.1f %.1f lost=%s me=%.1f %.1f %.1f credit=%s removed=%s cause=%s%n",
+                        t.getName().getString(), t.getX(), t.getY(), t.getZ(), Fight.dropLost(t), p.getX(), p.getY(), p.getZ(),
+                        t.getKillCredit() == null ? "-" : t.getKillCredit().getName().getString(), t.getRemovalReason(),
+                        t.getLastDamageSource() == null ? "-" : t.getLastDamageSource().getMsgId());
                 fleeRounds = 0;
                 if (idle() || rec.guard && action instanceof Actions.Follow) lootAfter = tickCount + 15;
             } else {

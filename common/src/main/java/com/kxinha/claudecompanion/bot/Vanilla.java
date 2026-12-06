@@ -2017,7 +2017,10 @@ final class Vanilla {
                             break;
                         }
                     }
-                    if (free != null && ticks % 2 == 0) {
+                    // A hard hitter at the gap: shield first, place blocks only right after it struck.
+                    boolean heavyNear = Fight.hasShield(p) && !lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, p.getBoundingBox().inflate(3),
+                            m -> m.isAlive() && m.getTarget() == p && Fight.heavyHitter(m)).isEmpty();
+                    if (free != null && ticks % 2 == 0 && (!heavyNear || Fight.swingWindow(b, p))) {
                         todo.remove(free);
                         BlockPos c = free;
                         if (lvl.getBlockState(c).canBeReplaced() && !lvl.getFluidState(c).is(FluidTags.LAVA)) {
@@ -2031,7 +2034,8 @@ final class Vanilla {
                     // A mob standing in a gap keeps it open: hit it back out.
                     var in = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, new net.minecraft.world.phys.AABB(at).inflate(open != null ? 2.5 : 1.2, 0.5, open != null ? 2.5 : 1.2),
                             m -> m.isAlive() && m instanceof net.minecraft.world.entity.monster.Enemy && (!(m instanceof net.minecraft.world.entity.NeutralMob) || m.getTarget() == p));
-                    if (!in.isEmpty() && p.getAttackStrengthScale(0.5f) >= 0.9f && Fight.reach(p, in.get(0)) <= Fight.REACH) {
+                    if (!in.isEmpty() && p.getAttackStrengthScale(0.5f) >= 0.9f && Fight.reach(p, in.get(0)) <= Fight.REACH
+                            && (!Fight.hasShield(p) || !Fight.heavyHitter(in.get(0)) || Fight.swingWindow(b, p))) {
                         Fight.holdWeapon(p);
                         Body.lookAt(p, in.get(0));
                         if (Fight.blocking(p)) p.stopUsingItem();
