@@ -400,6 +400,11 @@ public final class Bot {
         if (Config.botDefend && !(action != null && action.kind.equals("nether_portal")) && Vanilla.plugLava(this, p)) return;
         if (Config.botDefend && tickCount - combatTick < 60 && p.serverLevel().dimension() == net.minecraft.world.level.Level.NETHER
                 && Vanilla.railEdges(this, p)) return;
+        if (reflexEat != null && bunker != null && inMelee(p)) {
+            // Something reached the gap mid bite: shield and sword first, eat when it is gone.
+            if (p.isUsingItem()) p.stopUsingItem();
+            reflexEat = null;
+        }
         if (reflexEat != null) {
             reflexEat.ticks++;
             reflexEat.tick(this, p);
@@ -635,6 +640,11 @@ public final class Bot {
     /** Busy running away, or the mob it fights is close: no time to stop and eat. */
     private boolean inMelee(ServerPlayer p) {
         if (perch != null) return false;
+        if (bunker != null) {
+            // Walled in, fightTarget is cleared: what counts is a mob that can reach it through a gap or the open front.
+            return !p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(3),
+                    m -> m.isAlive() && m.getTarget() == p && m.distanceTo(p) < 2.8 && !(m instanceof net.minecraft.world.entity.monster.Blaze)).isEmpty();
+        }
         if (fleeTicks > 0) {
             for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(9), m -> m.isAlive() && m.getTarget() == p)) {
                 if (m.distanceTo(p) < 8) return true;
@@ -798,7 +808,19 @@ public final class Bot {
         boolean flier = t instanceof net.minecraft.world.entity.monster.Blaze || t instanceof net.minecraft.world.entity.monster.Ghast;
         // Low where running is no use (fliers, the Nether): wall in with blocks and eat.
         boolean nether = p.serverLevel().dimension() == net.minecraft.world.level.Level.NETHER;
-        if (!(t instanceof Creeper) && hp <= 8 && (flier || blazes || nether) && canHeal(p) && tickCount - bunkerEnd > 100
+        // Two or more hard melee hitters in the Nether: into a nook, walls on three sides and a roof, front to them.
+        if (nether && Fight.hasShield(p) && Fight.heavyHitter(t) && tickCount - bunkerEnd > 100 && hp > 8
+                && p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(8),
+                        m -> m.isAlive() && m.getTarget() == p && Fight.heavyHitter(m)).size() >= 2
+                && (bunker = Vanilla.Bunker.start(p, net.minecraft.core.Direction.getNearest(t.getX() - p.getX(), 0, t.getZ() - p.getZ()))) != null) {
+            nav.stop(p);
+            fightTarget = null;
+            bunkerEnd = tickCount;
+            session.event(String.format(Locale.ROOT, "Several %ss at once: walled in on three sides at %s to take them one at a time.",
+                    t.getName().getString(), Actions.fmt(p.blockPosition())), false);
+            return true;
+        }
+        if (!(t instanceof Creeper) && hp <= (nether || p.hasEffect(net.minecraft.world.effect.MobEffects.WITHER) ? 12 : 8) && (flier || blazes || nether) && canHeal(p) && tickCount - bunkerEnd > 100
                 && (bunker = Vanilla.Bunker.start(p)) != null) {
             nav.stop(p);
             fightTarget = null;

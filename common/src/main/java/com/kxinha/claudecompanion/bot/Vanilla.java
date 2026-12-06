@@ -138,8 +138,19 @@ final class Vanilla {
 
     static boolean escapeFire(ServerPlayer p) {
         ServerLevel lvl = p.serverLevel();
-        BlockPos at = p.blockPosition();
-        if (!(lvl.getBlockState(at).getBlock() instanceof net.minecraft.world.level.block.BaseFireBlock)) return false;
+        BlockPos at = null;
+        // The body overlaps up to four cells: fire in any of them burns.
+        for (BlockPos c : BlockPos.betweenClosed(BlockPos.containing(p.getBoundingBox().minX, p.getY(), p.getBoundingBox().minZ),
+                BlockPos.containing(p.getBoundingBox().maxX, p.getY() + 1, p.getBoundingBox().maxZ))) {
+            if (lvl.getBlockState(c).getBlock() instanceof net.minecraft.world.level.block.BaseFireBlock) {
+                at = c.immutable();
+                break;
+            }
+        }
+        if (at == null) return false;
+        // Punch the fire out like a player does; walled in (bunker, shelter) there is no way to step out.
+        p.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+        if (p.gameMode.destroyBlock(at)) return true;
         double bestScore = -1;
         double bx = 0, bz = 0;
         for (int i = 0; i < 8; i++) {
@@ -1927,26 +1938,41 @@ final class Vanilla {
         private int ticks;
         private boolean leaving;
         private Body.Digger digger;
+        /** Side left open to fight a crowd one at a time behind the shield; null = closed all round. */
+        private Direction open;
+        private int quiet;
 
-        private Bunker(BlockPos at) {
+        private Bunker(BlockPos at, Direction open) {
             this.at = at;
+            this.open = open;
             for (Direction d : Direction.Plane.HORIZONTAL) {
+                if (d == open) continue;
                 todo.add(at.relative(d));
                 todo.add(at.relative(d).above());
             }
             todo.add(at.above(2));
+            // Corners last: a mob there is 1.41 blocks away, inside a wither skeleton's 1.6 block melee reach.
+            for (int[] c : new int[][] {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}}) {
+                todo.add(at.offset(c[0], 0, c[1]));
+                todo.add(at.offset(c[0], 1, c[1]));
+            }
         }
 
         static Bunker start(ServerPlayer p) {
+            return start(p, null);
+        }
+
+        /** Walls on three sides and a roof, the open side towards the crowd: they come one by one at the shield. */
+        static Bunker start(ServerPlayer p, Direction open) {
             if (!p.onGround() || p.isInWater() || p.isInLava() || Inv.count(p, Inv.JUNK) < 6) return null;
             ServerLevel lvl = p.serverLevel();
             BlockPos at = p.blockPosition();
             if (!lvl.getBlockState(at.below()).isFaceSturdy(lvl, at.below(), Direction.UP)) return null;
-            int open = 0;
+            int gaps = 0;
             for (Direction d : Direction.Plane.HORIZONTAL) {
-                if (lvl.getBlockState(at.relative(d)).canBeReplaced() || lvl.getBlockState(at.relative(d).above()).canBeReplaced()) open++;
+                if (lvl.getBlockState(at.relative(d)).canBeReplaced() || lvl.getBlockState(at.relative(d).above()).canBeReplaced()) gaps++;
             }
-            return open == 0 ? null : new Bunker(at);
+            return gaps == 0 && open == null ? null : new Bunker(at, open);
         }
 
         /** True while busy. */
@@ -1958,17 +1984,42 @@ final class Vanilla {
             p.setSprinting(false);
             double ox = at.getX() + 0.5 - p.getX(), oz = at.getZ() + 0.5 - p.getZ();
             if (!leaving && (ox * ox + oz * oz > 2.25 || Math.abs(p.getY() - at.getY()) > 1.2)) return false;
-            if (!leaving) {
+            if (!leaving && open != null) {
+                var foes = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, p.getBoundingBox().inflate(10),
+                        m -> m.isAlive() && m.getTarget() == p && !(m instanceof net.minecraft.world.entity.monster.Blaze));
+                quiet = foes.isEmpty() ? quiet + 1 : 0;
+                if (p.getHealth() <= 8 && Inv.count(p, Inv.JUNK) > 0) {
+                    // Too low to keep trading hits: close the front and heal.
+                    todo.add(0, at.relative(open).above());
+                    todo.add(0, at.relative(open));
+                    open = null;
+                    ticks = 0;
+                } else if (quiet > 40 && (healed || p.getHealth() >= 14) || ticks > 20 * 120) leaving = true;
+            }
+            if (!leaving && open == null) {
                 if (ticks > 20 * 90 || healed && ticks > 40) leaving = true;
-                else {
+            }
+            if (!leaving) {
+                {
                     // Knocked off the middle: step back, the walls only close around the centre cell.
                     if (ox * ox + oz * oz > 0.04) {
                         double yaw = Math.toRadians(p.getYRot()), sin = Math.sin(yaw), cos = Math.cos(yaw);
                         p.xxa = (float) Math.max(-1, Math.min(1, (ox * cos + oz * sin) * 5));
                         p.zza = (float) Math.max(-1, Math.min(1, (oz * cos - ox * sin) * 5));
                     }
-                    if (!todo.isEmpty() && ticks % 2 == 0) {
-                        BlockPos c = todo.remove(0);
+                    // A mob standing in a cell keeps it open: leave it for later and fight it out instead of
+                    // dropping the shield for a place that cannot work.
+                    BlockPos free = null;
+                    for (BlockPos c : todo) {
+                        if (lvl.getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class, new net.minecraft.world.phys.AABB(c),
+                                e -> e != p && e.isAlive()).isEmpty()) {
+                            free = c;
+                            break;
+                        }
+                    }
+                    if (free != null && ticks % 2 == 0) {
+                        todo.remove(free);
+                        BlockPos c = free;
                         if (lvl.getBlockState(c).canBeReplaced() && !lvl.getFluidState(c).is(FluidTags.LAVA)) {
                             Inv.hold(p, Inv.JUNK);
                             Body.lookAt(p, Vec3.atCenterOf(c));
@@ -1978,18 +2029,22 @@ final class Vanilla {
                         return true;
                     }
                     // A mob standing in a gap keeps it open: hit it back out.
-                    var in = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, new net.minecraft.world.phys.AABB(at).inflate(1.2, 0.5, 1.2),
-                            m -> m.isAlive() && m instanceof net.minecraft.world.entity.monster.Enemy);
+                    var in = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, new net.minecraft.world.phys.AABB(at).inflate(open != null ? 2.5 : 1.2, 0.5, open != null ? 2.5 : 1.2),
+                            m -> m.isAlive() && m instanceof net.minecraft.world.entity.monster.Enemy && (!(m instanceof net.minecraft.world.entity.NeutralMob) || m.getTarget() == p));
                     if (!in.isEmpty() && p.getAttackStrengthScale(0.5f) >= 0.9f && Fight.reach(p, in.get(0)) <= Fight.REACH) {
                         Fight.holdWeapon(p);
                         Body.lookAt(p, in.get(0));
                         if (Fight.blocking(p)) p.stopUsingItem();
+                        // Sprint hit: the extra knockback pushes it out of the gap so the wall can go up.
+                        p.setSprinting(true);
                         p.attack(in.get(0));
+                        p.setSprinting(false);
                         p.swing(InteractionHand.MAIN_HAND, true);
                     } else if (!p.isUsingItem() && Fight.hasShield(p)) {
                         var th = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, p.getBoundingBox().inflate(16),
-                                m -> m.isAlive() && m instanceof net.minecraft.world.entity.monster.Enemy);
+                                m -> m.isAlive() && m instanceof net.minecraft.world.entity.monster.Enemy && (!(m instanceof net.minecraft.world.entity.NeutralMob) || m.getTarget() == p));
                         if (!th.isEmpty()) {
+                            th.sort(java.util.Comparator.comparingDouble(m -> m.distanceToSqr(p)));
                             Body.lookAt(p, th.get(0));
                             Fight.guard(b, p, true);
                         }
