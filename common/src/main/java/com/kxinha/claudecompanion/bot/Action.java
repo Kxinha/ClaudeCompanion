@@ -47,6 +47,11 @@ abstract class Action {
         return true;
     }
 
+    /** It fights from a fixed spot by itself (a shelter): the defend reflex stays out of it. */
+    boolean ownsCombat() {
+        return false;
+    }
+
     /** Fails by itself after a long time without progress. Off for things that wait on purpose (fishing, smelting). */
     boolean watched() {
         return !endless();

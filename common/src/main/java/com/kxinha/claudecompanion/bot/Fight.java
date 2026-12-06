@@ -186,6 +186,28 @@ final class Fight {
         return true;
     }
 
+    /** The nearest blaze in sight that glows (charging or firing) at this player, or null. */
+    static Blaze chargingBlaze(ServerPlayer p) {
+        Blaze best = null;
+        for (Blaze bl : p.serverLevel().getEntitiesOfClass(Blaze.class, p.getBoundingBox().inflate(24),
+                m -> m.isAlive() && m.getTarget() == p && m.isOnFire() && m.hasLineOfSight(p))) {
+            if (best == null || bl.distanceTo(p) < best.distanceTo(p)) best = bl;
+        }
+        return best;
+    }
+
+    /** Still sliding toward a drop it did not mean to take: let go of the keys like a player and stop. */
+    static void brake(ServerPlayer p) {
+        Vec3 v = p.getDeltaMovement();
+        if (!p.onGround() || v.x * v.x + v.z * v.z < 0.0025) return;
+        if (!safeAhead(p, v.x, v.z, 1.2)) {
+            p.zza = 0;
+            p.xxa = 0;
+            p.setSprinting(false);
+            p.setDeltaMovement(0, v.y, 0);
+        }
+    }
+
     /** Room above the head for a jump. */
     static boolean headroom(ServerPlayer p) {
         return p.serverLevel().noCollision(p, p.getBoundingBox().move(0, 1.0, 0));
@@ -449,6 +471,20 @@ final class Fight {
      */
     static boolean tick(Bot b, ServerPlayer p, LivingEntity t, Chase c, boolean dig) {
         b.combatTick = b.tickCount;
+        // A glowing blaze is about to fire three fireballs: they set it on fire and knock it off bridges. A player
+        // stands still behind the shield through the volley and hits or shoots in the quiet time after.
+        Blaze volley = hasShield(p) && reach(p, t) > REACH && !p.isInLava() ? chargingBlaze(p) : null;
+        if (volley != null) {
+            if (p.isUsingItem() && !blocking(p)) p.stopUsingItem();
+            c.ranged = false;
+            if (b.nav.state() == Nav.St.WORKING) b.nav.stop(p);
+            p.zza = 0;
+            p.xxa = 0;
+            p.setSprinting(false);
+            Body.lookAt(p, volley.getEyePosition());
+            guard(b, p, true);
+            return true;
+        }
         if (wantsBow(p, t, c)) {
             if (blocking(p)) p.stopUsingItem();
             shoot(b, p, t, c);
@@ -514,11 +550,14 @@ final class Fight {
             Body.lookAt(p, t);
             // Never off a bridge edge after something hovering over the drop (blazes over the lava sea).
             p.zza = r > 2.0 && (direct || horiz > 1.2) && safeAhead(p, dx, dz, 1.5) ? 1f : 0f;
-            p.setSprinting(Config.botSprint && horiz > 5 && p.getFoodData().getFoodLevel() > 6 && !inWater);
+            // A drop ahead: no sprint and no jump hits, their momentum carries it over the edge.
+            boolean edge = !safeAhead(p, dx, dz, 3.0);
+            p.setSprinting(Config.botSprint && !edge && horiz > 5 && p.getFoodData().getFoodLevel() > 6 && !inWater);
             if (inWater && (dy > -0.5 || p.isEyeInFluid(FluidTags.WATER))) p.setJumping(true);
-            else if (p.horizontalCollision && p.onGround()) p.setJumping(true);
+            else if (p.horizontalCollision && p.onGround() && !edge) p.setJumping(true);
             // Jump a moment before the swing is ready, so the hit lands while falling.
-            else if (canCrit && p.onGround() && r <= 3.6 && ticksLeft <= 6) p.setJumping(true);
+            else if (canCrit && !edge && p.onGround() && r <= 3.6 && ticksLeft <= 6) p.setJumping(true);
+            brake(p);
             dodge(b, p, dx, dz);
             // Shield up while the swing charges, down again just before the jump hit.
             guard(b, p, r <= REACH + 1.0 && ticksLeft > 7 || incoming(b, p, t, true));
