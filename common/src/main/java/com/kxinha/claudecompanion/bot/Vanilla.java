@@ -12,6 +12,9 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Blaze;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -61,6 +64,31 @@ final class Vanilla {
     }
 
     /** Standing in a fire block (blaze and ghast fireballs light the ground): step out of it first, before eating or fighting. */
+    /** In lava: swim and jump straight for the nearest dry ground, nothing else matters. */
+    static boolean escapeLava(ServerPlayer p) {
+        if (!p.isInLava()) return false;
+        ServerLevel lvl = p.serverLevel();
+        World w = new World(lvl);
+        BlockPos at = p.blockPosition();
+        BlockPos best = null;
+        double bd = Double.MAX_VALUE;
+        for (BlockPos c : BlockPos.betweenClosed(at.offset(-5, -1, -5), at.offset(5, 2, 5))) {
+            if (!w.standable(c.getX(), c.getY(), c.getZ())) continue;
+            if (lvl.getFluidState(c).is(FluidTags.LAVA) || lvl.getFluidState(c.above()).is(FluidTags.LAVA)) continue;
+            double d = c.distToCenterSqr(p.getX(), p.getY(), p.getZ()) + Math.max(0, c.getY() - at.getY()) * 2;
+            if (d < bd) {
+                bd = d;
+                best = c.immutable();
+            }
+        }
+        if (p.isUsingItem()) p.stopUsingItem();
+        if (best != null) Body.face(p, best.getX() + 0.5, best.getZ() + 0.5);
+        p.zza = 1;
+        p.setSprinting(true);
+        p.setJumping(true);
+        return true;
+    }
+
     static boolean escapeFire(ServerPlayer p) {
         ServerLevel lvl = p.serverLevel();
         BlockPos at = p.blockPosition();
@@ -113,6 +141,51 @@ final class Vanilla {
         Inv.select(p, slot);
         String err = Body.place(p, best);
         if (err != null) {
+            Inv.select(p, held);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Fighting in the Nether next to a drop (fortress bridges, ledges over the lava sea): widen the floor around it with
+     * a cheap block, so a hit or a fireball cannot knock it over the edge. One block every 3 ticks.
+     */
+    static boolean railEdges(Bot b, ServerPlayer p) {
+        if (b.tickCount % 3 != 1 || p.isUsingItem() || !p.onGround()) return false;
+        ServerLevel lvl = p.serverLevel();
+        World w = new World(lvl);
+        BlockPos c = p.blockPosition();
+        if (!w.floor(c.getX(), c.getY() - 1, c.getZ())) return false;
+        BlockPos best = null;
+        double bd = 99;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                BlockPos q = c.offset(dx, -1, dz);
+                if (!lvl.getBlockState(q).canBeReplaced()) continue;
+                // Only a real drop: nothing to land on within 3 blocks, or lava below.
+                boolean drop = true;
+                for (int d = 1; d <= 3 && drop; d++) {
+                    BlockPos u = q.below(d - 1);
+                    if (lvl.getFluidState(u).is(FluidTags.LAVA)) break;
+                    if (!lvl.getBlockState(u).canBeReplaced()) drop = false;
+                }
+                if (!drop || !w.passable(q.getX(), q.getY() + 1, q.getZ())) continue;
+                // Orthogonal first: the diagonals need those as a side to click on.
+                double d = Math.abs(dx) + Math.abs(dz) + q.getCenter().distanceToSqr(p.position()) * 0.1;
+                if (d < bd) {
+                    bd = d;
+                    best = q;
+                }
+            }
+        }
+        if (best == null) return false;
+        int slot = Inv.find(p, Inv.JUNK);
+        if (slot < 0) return false;
+        int held = p.getInventory().selected;
+        Inv.select(p, slot);
+        if (Body.place(p, best) != null) {
             Inv.select(p, held);
             return false;
         }
@@ -612,6 +685,9 @@ final class Vanilla {
         private Action sub;
         private int idle;
         private boolean near;
+        private Camp camp;
+        private boolean campFailed;
+        private int campFailedAt;
 
         BlazeRods(int want) {
             super("blaze_rods");
@@ -639,8 +715,9 @@ final class Vanilla {
                 sub = null;
                 return;
             }
-            // Rods on the ground first, before they burn or despawn.
-            var rods = lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(20),
+            // Rods on the ground first, before they burn or despawn; from the shelter only once things are quiet.
+            var rods = camp != null && !camp.quiet(p) ? List.<net.minecraft.world.entity.item.ItemEntity>of()
+                    : lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(camp != null ? 12 : 20),
                     e -> e.isAlive() && e.getItem().is(Items.BLAZE_ROD) && !lvl.getFluidState(e.blockPosition()).is(FluidTags.LAVA));
             if (!rods.isEmpty()) {
                 var it = rods.get(0);
@@ -649,18 +726,35 @@ final class Vanilla {
                 if (b.nav.tick(p) == Nav.St.FAILED) it.setPickUpDelay(32767);
                 return;
             }
+            if (spawner == null || !lvl.getBlockState(spawner).is(Blocks.SPAWNER)) spawner = findSpawner(lvl, p.blockPosition());
+            // At a spawner it fights from a shelter; without one (or no room for it) out in the open.
+            if (campFailed && ticks - campFailedAt > 600) campFailed = false;
+            if (spawner != null && camp == null && !campFailed && spawner.distSqr(p.blockPosition()) < 128 * 128) {
+                camp = Camp.at(p, spawner);
+                if (camp == null) campFailed = true;
+            }
+            if (camp != null) {
+                String err = camp.tick(b, p);
+                if (err == null) {
+                    status = camp.status + ", " + have + "/" + want + " rods";
+                    if (camp.killsSeen()) idle = 0;
+                    if (++idle > 20 * 180) fail("waited 3 minutes in my shelter at the spawner and no blaze came (" + have + " rods). Light levels or a block over the spawner can stop it");
+                    return;
+                }
+                session(b, "Shelter at the spawner did not work (" + err + "), fighting in the open.");
+                campFailed = true;
+                campFailedAt = ticks;
+                camp = null;
+            }
             var blaze = lvl.getEntitiesOfClass(net.minecraft.world.entity.monster.Blaze.class, p.getBoundingBox().inflate(24), e -> e.isAlive());
             if (!blaze.isEmpty()) {
                 idle = 0;
                 sub = new Actions.Attack(e -> e instanceof net.minecraft.world.entity.monster.Blaze, "blaze", blaze.size(), null);
                 return;
             }
-            if (spawner == null || !lvl.getBlockState(spawner).is(Blocks.SPAWNER)) {
-                spawner = findSpawner(lvl, p.blockPosition());
-                if (spawner == null) {
-                    fail("no blaze spawner in view (within 128 blocks). Walk along the fortress bridges and halls (explore looking_for fortress, then explore around it) and try again");
-                    return;
-                }
+            if (spawner == null) {
+                fail("no blaze spawner in view (within 128 blocks). Walk along the fortress bridges and halls (explore looking_for fortress, then explore around it) and try again");
+                return;
             }
             // Close enough to keep the spawner going (16 blocks), with it in sight so the blazes come into reach.
             if (!(near && Math.sqrt(spawner.distSqr(p.blockPosition())) <= 14) && (Math.sqrt(spawner.distSqr(p.blockPosition())) > 7 || !seesBlock(p, spawner))) {
@@ -684,6 +778,15 @@ final class Vanilla {
         @Override
         boolean watched() {
             return false;
+        }
+
+        @Override
+        boolean ownsCombat() {
+            return camp != null && camp.inside;
+        }
+
+        private static void session(Bot b, String msg) {
+            b.session.event(msg, false);
         }
 
         static boolean seesBlock(ServerPlayer p, BlockPos pos) {
@@ -767,7 +870,7 @@ final class Vanilla {
             switch (phase) {
                 case THROW -> {
                     // A portal room in sight beats any eye.
-                    BlockPos f = findFrame(lvl, p.blockPosition(), 40);
+                    BlockPos f = findFrame(lvl, p.blockPosition(), 160);
                     if (f != null) {
                         frame = f;
                         phase = P.ROOM;
@@ -923,7 +1026,7 @@ final class Vanilla {
                     }
                 }
                 case DIG -> {
-                    BlockPos f = findFrame(p.serverLevel(), p.blockPosition(), 40);
+                    BlockPos f = findFrame(p.serverLevel(), p.blockPosition(), 160);
                     if (f != null) {
                         frame = f;
                         phase = P.ROOM;
@@ -1353,6 +1456,211 @@ final class Vanilla {
     }
 
     /**
+     * The blaze farmer's shelter: walls around the feet and head, a roof, and one window at head height facing the
+     * spawner. Blazes can only shoot it through the window, from the front, where the shield stops them; it hits the
+     * ones that come close and shoots the others. Closes the window to heal.
+     */
+    static final class Camp {
+        final BlockPos at;
+        final Direction face;
+        String status = "";
+        boolean inside;
+        private final Fight.Chase chase = new Fight.Chase();
+        private boolean closed;
+        private Body.Digger digger;
+        private int navTicks, kills, killsBefore;
+        private java.util.UUID last;
+        /** Wall cells that would not take a block (nothing to click on), tried a few times then left open. */
+        private final java.util.Map<BlockPos, Integer> tries = new java.util.HashMap<>();
+
+        private Camp(BlockPos at, Direction face) {
+            this.at = at;
+            this.face = face;
+        }
+
+        /** A shelter spot 3 to 6 blocks from the spawner with a clear line to it, or null. */
+        static Camp at(ServerPlayer p, BlockPos spawner) {
+            if (Inv.count(p, Inv.JUNK) < 12) return null;
+            ServerLevel lvl = p.serverLevel();
+            World w = new World(lvl);
+            BlockPos best = null;
+            double bd = Double.MAX_VALUE;
+            for (BlockPos c : BlockPos.betweenClosed(spawner.offset(-6, -3, -6), spawner.offset(6, 2, 6))) {
+                double d = Math.sqrt(c.distSqr(spawner));
+                if (d < 3 || d > 6.5 || !w.standable(c.getX(), c.getY(), c.getZ()) || !w.passable(c.getX(), c.getY() + 2, c.getZ())) continue;
+                if (!lvl.getBlockState(c.below()).isFaceSturdy(lvl, c.below(), Direction.UP)) continue;
+                Vec3 eye = new Vec3(c.getX() + 0.5, c.getY() + 1.62, c.getZ() + 0.5);
+                var hit = lvl.clip(new net.minecraft.world.level.ClipContext(eye, Vec3.atCenterOf(spawner),
+                        net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, p));
+                if (hit.getType() != net.minecraft.world.phys.HitResult.Type.MISS && !hit.getBlockPos().equals(spawner)) continue;
+                boolean lava = false;
+                for (BlockPos q : BlockPos.betweenClosed(c.offset(-1, -1, -1), c.offset(1, 2, 1))) {
+                    if (lvl.getFluidState(q).is(FluidTags.LAVA)) lava = true;
+                }
+                if (lava) continue;
+                // Close to where it stands now, and about 4 from the spawner.
+                double score = Math.abs(d - 4.5) * 2 + Math.sqrt(c.distSqr(p.blockPosition()));
+                if (score < bd) {
+                    bd = score;
+                    best = c.immutable();
+                }
+            }
+            if (best == null) return null;
+            double dx = spawner.getX() - best.getX(), dz = spawner.getZ() - best.getZ();
+            return new Camp(best, Direction.getNearest(dx, 0, dz));
+        }
+
+        boolean killsSeen() {
+            boolean k = kills > killsBefore;
+            killsBefore = kills;
+            return k;
+        }
+
+        /** No blaze close, none glowing, healthy: it may step out for rods. */
+        boolean quiet(ServerPlayer p) {
+            if (p.getHealth() < 14 || Fight.chargingBlaze(p) != null) return false;
+            return p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.monster.Blaze.class, p.getBoundingBox().inflate(10), e -> e.isAlive()).isEmpty();
+        }
+
+        private List<BlockPos> walls() {
+            List<BlockPos> l = new ArrayList<>();
+            for (Direction d : Direction.Plane.HORIZONTAL) {
+                l.add(at.relative(d));
+                if (d != face || closed) l.add(at.relative(d).above());
+            }
+            l.add(at.above(2));
+            return l;
+        }
+
+        /** Null while fine, else why it does not work here. */
+        String tick(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            double ox = at.getX() + 0.5 - p.getX(), oz = at.getZ() + 0.5 - p.getZ();
+            inside = ox * ox + oz * oz < 0.5 && Math.abs(p.getY() - at.getY()) < 0.6;
+            if (!inside) {
+                status = "going into my shelter spot " + Actions.fmt(at);
+                if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.near(at.getX() + 0.5, at.getY(), at.getZ() + 0.5, 0.4), true);
+                Nav.St st = b.nav.tick(p);
+                if (st == Nav.St.FAILED || ++navTicks > 20 * 150) return "could not get to the shelter spot";
+                return null;
+            }
+            navTicks = 0;
+            if (b.nav.state() == Nav.St.WORKING) b.nav.stop(p);
+            p.setSprinting(false);
+            if (ox * ox + oz * oz > 0.02) {
+                double yaw = Math.toRadians(p.getYRot()), sin = Math.sin(yaw), cos = Math.cos(yaw);
+                p.xxa = (float) Math.max(-1, Math.min(1, (ox * cos + oz * sin) * 5));
+                p.zza = (float) Math.max(-1, Math.min(1, (oz * cos - ox * sin) * 5));
+            } else {
+                p.xxa = 0;
+                p.zza = 0;
+            }
+            b.combatTick = b.tickCount;
+            // Heal behind a closed window, open it again once healthy.
+            if (!closed && p.getHealth() <= 8 && Bot.canHeal(p)) closed = true;
+            if (closed && (p.getHealth() >= 16 || !Bot.canHeal(p))) {
+                BlockPos win = at.relative(face).above();
+                if (lvl.getBlockState(win).isAir()) {
+                    closed = false;
+                } else {
+                    if (digger == null) digger = new Body.Digger(win);
+                    status = "opening my shelter window, health " + Math.round(p.getHealth());
+                    if (digger.tick(p, new StringBuilder()) != 0) {
+                        digger = null;
+                        closed = false;
+                    }
+                    return null;
+                }
+            }
+            for (BlockPos c : walls()) {
+                if (!lvl.getBlockState(c).canBeReplaced() || lvl.getFluidState(c).is(FluidTags.LAVA)) continue;
+                if (tries.getOrDefault(c, 0) >= 8) continue;
+                tries.merge(c, 1, Integer::sum);
+                if (Inv.count(p, Inv.JUNK) == 0) return "out of blocks for the shelter";
+                if (p.isUsingItem()) p.stopUsingItem();
+                Inv.hold(p, Inv.JUNK);
+                Body.lookAt(p, Vec3.atCenterOf(c));
+                String err = Body.place(p, c);
+                status = "building my shelter at the spawner" + (err == null ? "" : " (" + Actions.fmt(c) + ": " + err + ")");
+                if (err != null) {
+                    // A mob standing there: hit it out of the way.
+                    var in = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, new net.minecraft.world.phys.AABB(c), m -> m.isAlive());
+                    if (!in.isEmpty() && p.getAttackStrengthScale(0.5f) >= 0.9f) {
+                        Fight.holdWeapon(p);
+                        Body.lookAt(p, in.get(0));
+                        p.attack(in.get(0));
+                        p.swing(InteractionHand.MAIN_HAND, true);
+                    }
+                }
+                return null;
+            }
+            if (closed) {
+                status = "healing in my closed shelter, health " + Math.round(p.getHealth());
+                if (p.isUsingItem() && !Fight.blocking(p)) p.stopUsingItem();
+                return null;
+            }
+            // Fight through the window.
+            LivingEntity t = null;
+            for (net.minecraft.world.entity.Mob m : lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, p.getBoundingBox().inflate(24),
+                    m -> m.isAlive() && m instanceof net.minecraft.world.entity.monster.Enemy && !(m instanceof net.minecraft.world.entity.monster.ZombifiedPiglin)
+                            && p.hasLineOfSight(m))) {
+                if (t == null || m.distanceTo(p) < t.distanceTo(p)) t = m;
+            }
+            if (last != null && (t == null || !t.getUUID().equals(last))) {
+                Entity old = Actions.entity(p, last);
+                if (old == null || !old.isAlive()) kills++;
+            }
+            last = t == null ? null : t.getUUID();
+            float strength = p.getAttackStrengthScale(0.5f);
+            if (t != null && Fight.reach(p, t) <= Fight.REACH) {
+                status = "hitting a " + t.getName().getString() + " at my shelter window";
+                Body.lookAt(p, t);
+                if (strength >= 0.95f) {
+                    if (p.isUsingItem()) p.stopUsingItem();
+                    Fight.holdWeapon(p);
+                    Fight.noSweep(p, t);
+                    p.attack(t);
+                    p.swing(InteractionHand.MAIN_HAND, true);
+                } else {
+                    Fight.holdWeapon(p);
+                    Fight.guard(b, p, true);
+                }
+                return null;
+            }
+            Blaze glow = Fight.chargingBlaze(p);
+            if (glow != null && Fight.hasShield(p)) {
+                status = "shield up at my shelter window, a blaze is about to fire";
+                if (p.isUsingItem() && !Fight.blocking(p)) p.stopUsingItem();
+                Body.lookAt(p, glow.getEyePosition());
+                Fight.guard(b, p, true);
+                return null;
+            }
+            if (t != null && Fight.bowSlot(p) >= 0) {
+                status = "shooting a " + t.getName().getString() + " from my shelter window";
+                if (Fight.blocking(p)) p.stopUsingItem();
+                if (!(p.getMainHandItem().getItem() instanceof net.minecraft.world.item.BowItem)) {
+                    if (p.isUsingItem()) p.stopUsingItem();
+                    Inv.select(p, Fight.bowSlot(p));
+                }
+                float[] aim = Fight.aim(p, t);
+                if (aim != null) Body.setRot(p, aim[0], aim[1]);
+                if (!p.isUsingItem()) {
+                    p.gameMode.useItem(p, lvl, p.getMainHandItem(), InteractionHand.MAIN_HAND);
+                    b.combatUsing = true;
+                } else if (aim != null && p.getTicksUsingItem() >= 20 && !Fight.neutralInLine(p, t.position().add(0, t.getBbHeight() / 2, 0))) {
+                    p.releaseUsingItem();
+                    chase.shots++;
+                }
+                return null;
+            }
+            status = "waiting for blazes in my shelter at the spawner";
+            if (p.isUsingItem() && !Fight.blocking(p)) p.stopUsingItem();
+            Body.lookAt(p, Vec3.atCenterOf(at.relative(face, 3).above()));
+            return null;
+        }
+    }
+
+    /**
      * Too hurt to fight where fleeing does not work (blazes fly after it, the fortress is narrow and lava is near): wall
      * itself in with junk blocks at feet and head height plus a roof, eat until healed, then dig back out.
      */
@@ -1392,17 +1700,42 @@ final class Vanilla {
             p.zza = 0;
             p.xxa = 0;
             p.setSprinting(false);
-            if (!p.blockPosition().equals(at) && !leaving) return false;
+            double ox = at.getX() + 0.5 - p.getX(), oz = at.getZ() + 0.5 - p.getZ();
+            if (!leaving && (ox * ox + oz * oz > 2.25 || Math.abs(p.getY() - at.getY()) > 1.2)) return false;
             if (!leaving) {
                 if (ticks > 20 * 90 || healed && ticks > 40) leaving = true;
                 else {
-                    if (ticks % 2 == 0 && !todo.isEmpty()) {
+                    // Knocked off the middle: step back, the walls only close around the centre cell.
+                    if (ox * ox + oz * oz > 0.04) {
+                        double yaw = Math.toRadians(p.getYRot()), sin = Math.sin(yaw), cos = Math.cos(yaw);
+                        p.xxa = (float) Math.max(-1, Math.min(1, (ox * cos + oz * sin) * 5));
+                        p.zza = (float) Math.max(-1, Math.min(1, (oz * cos - ox * sin) * 5));
+                    }
+                    if (!todo.isEmpty() && ticks % 2 == 0) {
                         BlockPos c = todo.remove(0);
                         if (lvl.getBlockState(c).canBeReplaced() && !lvl.getFluidState(c).is(FluidTags.LAVA)) {
                             Inv.hold(p, Inv.JUNK);
                             Body.lookAt(p, Vec3.atCenterOf(c));
                             if (Body.place(p, c) == null && !lvl.getBlockState(c).canBeReplaced()) placed.add(c);
-                            else if (ticks < 40) todo.add(c);
+                            else if (Inv.count(p, Inv.JUNK) > 0) todo.add(c);
+                        }
+                        return true;
+                    }
+                    // A mob standing in a gap keeps it open: hit it back out.
+                    var in = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, new net.minecraft.world.phys.AABB(at).inflate(1.2, 0.5, 1.2),
+                            m -> m.isAlive() && m instanceof net.minecraft.world.entity.monster.Enemy);
+                    if (!in.isEmpty() && p.getAttackStrengthScale(0.5f) >= 0.9f && Fight.reach(p, in.get(0)) <= Fight.REACH) {
+                        Fight.holdWeapon(p);
+                        Body.lookAt(p, in.get(0));
+                        if (Fight.blocking(p)) p.stopUsingItem();
+                        p.attack(in.get(0));
+                        p.swing(InteractionHand.MAIN_HAND, true);
+                    } else if (!p.isUsingItem() && Fight.hasShield(p)) {
+                        var th = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, p.getBoundingBox().inflate(16),
+                                m -> m.isAlive() && m instanceof net.minecraft.world.entity.monster.Enemy);
+                        if (!th.isEmpty()) {
+                            Body.lookAt(p, th.get(0));
+                            Fight.guard(b, p, true);
                         }
                     }
                     return true;

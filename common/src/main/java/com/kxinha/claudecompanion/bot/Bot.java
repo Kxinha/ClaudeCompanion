@@ -87,6 +87,9 @@ public final class Bot {
     private int pillarTicks;
     private Vanilla.Bunker bunker;
     private int bunkerEnd = -1000;
+    private boolean fallLogged;
+    private Vec3 fallFrom;
+    private static final boolean DEBUG_HURT = Boolean.getBoolean("claudecompanion.debugHurt");
     /** Top of the pillar it waits on until it healed or the crowd is gone. */
     private BlockPos perch;
     private int perchQuiet;
@@ -382,9 +385,11 @@ public final class Bot {
                 session.event("I am hungry (food " + p.getFoodData().getFoodLevel() + "/20) and have no food.", true);
             }
         }
-        if (Vanilla.escapeFire(p)) return;
+        if (Vanilla.escapeLava(p) || Vanilla.escapeFire(p)) return;
         // Not while it makes obsidian on purpose from a lava pool.
         if (Config.botDefend && !(action != null && action.kind.equals("nether_portal")) && Vanilla.plugLava(this, p)) return;
+        if (Config.botDefend && tickCount - combatTick < 60 && p.serverLevel().dimension() == net.minecraft.world.level.Level.NETHER
+                && Vanilla.railEdges(this, p)) return;
         if (reflexEat != null) {
             reflexEat.ticks++;
             reflexEat.tick(this, p);
@@ -396,7 +401,11 @@ public final class Bot {
         }
 
         if (Config.botDefend && Vanilla.deflectFireball(p)) return;
-        if (Config.botDefend && canPause && defend(p)) return;
+        if (Config.botDefend && canPause && !(action != null && !action.done() && action.ownsCombat()) && defend(p)) {
+            // Fighting near the edges of fortress bridges: never slide off by accident.
+            if (fleeTicks == 0 && p.serverLevel().dimension() == net.minecraft.world.level.Level.NETHER) Fight.brake(p);
+            return;
+        }
 
         if (a != null) {
             if (!(a instanceof Actions.Follow)) lastOwnActionMs = System.currentTimeMillis();
@@ -575,6 +584,23 @@ public final class Bot {
 
     private void watchHealth(ServerPlayer p) {
         float h = p.getHealth();
+        if (DEBUG_HURT && p.fallDistance > 4 && !fallLogged) {
+            fallLogged = true;
+            System.out.printf(Locale.ROOT, "[cc-fall] at %.1f %.1f %.1f from %s motion %s hurtTime=%d last=%s state=%s%n", p.getX(), p.getY(), p.getZ(), fallFrom,
+                    p.getDeltaMovement(), p.hurtTime, p.getLastDamageSource() == null ? "-" : p.getLastDamageSource().getMsgId(),
+                    bunker != null ? "bunker" : perch != null ? "perch" : pillarLeft > 0 ? "pillar" : unpillar != null ? "unpillar" : fleeTicks > 0 ? "flee" : fightTarget != null ? "fight" : action == null ? "idle" : action.kind + ":" + action.status);
+        }
+        if (p.onGround()) {
+            fallLogged = false;
+            fallFrom = p.position();
+        }
+        if (DEBUG_HURT && lastHealth >= 0 && h < lastHealth) {
+            var src = p.getLastDamageSource();
+            System.out.printf(Locale.ROOT, "[cc-hurt] %.1f -> %.1f %s by %s fire=%b block=%b wither=%b action=%s%n", lastHealth, h,
+                    src == null ? "?" : src.getMsgId(), src == null || src.getEntity() == null ? "-" : src.getEntity().getName().getString(),
+                    p.isOnFire(), p.isBlocking(), p.hasEffect(net.minecraft.world.effect.MobEffects.WITHER),
+                    bunker != null ? "bunker" : perch != null ? "perch" : fleeTicks > 0 ? "flee" : fightTarget != null ? "fight" : action == null ? "idle" : action.kind);
+        }
         if (lastHealth >= 0 && h < lastHealth && h <= 8 && System.currentTimeMillis() - lastLowHealthWarn > 15_000) {
             lastLowHealthWarn = System.currentTimeMillis();
             LivingEntity by = p.getLastHurtByMob();
@@ -762,7 +788,7 @@ public final class Bot {
         boolean flier = t instanceof net.minecraft.world.entity.monster.Blaze || t instanceof net.minecraft.world.entity.monster.Ghast;
         // Low where running is no use (fliers, the Nether): wall in with blocks and eat.
         boolean nether = p.serverLevel().dimension() == net.minecraft.world.level.Level.NETHER;
-        if (!(t instanceof Creeper) && hp <= 7 && (flier || blazes || nether) && canHeal(p) && tickCount - bunkerEnd > 200
+        if (!(t instanceof Creeper) && hp <= 8 && (flier || blazes || nether) && canHeal(p) && tickCount - bunkerEnd > 100
                 && (bunker = Vanilla.Bunker.start(p)) != null) {
             nav.stop(p);
             fightTarget = null;
