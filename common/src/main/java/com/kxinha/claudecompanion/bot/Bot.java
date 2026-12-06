@@ -87,6 +87,8 @@ public final class Bot {
     private int pillarTicks;
     private Vanilla.Bunker bunker;
     private int bunkerEnd = -1000;
+    private BlockPos clutchWater;
+    private int clutchTicks;
     private boolean fallLogged;
     private Vec3 fallFrom;
     private static final boolean DEBUG_HURT = Boolean.getBoolean("claudecompanion.debugHurt");
@@ -385,7 +387,15 @@ public final class Bot {
                 session.event("I am hungry (food " + p.getFoodData().getFoodLevel() + "/20) and have no food.", true);
             }
         }
-        if (Vanilla.escapeLava(p) || Vanilla.escapeFire(p)) return;
+        BlockPos poured = Vanilla.clutch(p);
+            if (poured != null) {
+                clutchWater = poured;
+                clutchTicks = 0;
+                session.event("Fell from high up: poured my water bucket just before landing, no fall damage.", false);
+                return;
+            }
+            if (clutchWater != null && (++clutchTicks > 100 || Vanilla.scoopClutch(p, clutchWater))) clutchWater = null;
+            if (Vanilla.escapeLava(p) || Vanilla.escapeFire(p)) return;
         // Not while it makes obsidian on purpose from a lava pool.
         if (Config.botDefend && !(action != null && action.kind.equals("nether_portal")) && Vanilla.plugLava(this, p)) return;
         if (Config.botDefend && tickCount - combatTick < 60 && p.serverLevel().dimension() == net.minecraft.world.level.Level.NETHER

@@ -59,11 +59,58 @@ final class Vanilla {
             if (!gold) h.add("Nether: piglins attack you on sight unless you wear at least one gold armor piece (gold boots are 4 ingots); never hit a zombified piglin, the whole group comes");
             h.add("Nether: water does not work here, beds explode, lava is everywhere (look before you dig down or step off ledges); ghast fireballs get punched back by a hit, you do that by yourself");
         } else if (dim == net.minecraft.world.level.Level.END) {
-            h.add("End: never look at endermen and never hit them unless ready; the edges drop into the void, which kills and loses all items");
+            h.add("End: never look at endermen and never hit them unless ready (a carved pumpkin, shears on a pumpkin, worn on the head keeps them calm, fight_dragon puts it on); the edges drop into the void, which kills and loses all items");
         }
     }
 
     /** Standing in a fire block (blaze and ghast fireballs light the ground): step out of it first, before eating or fighting. */
+    /**
+     * Falling far with a water bucket: look straight down and pour it on the ground just before landing, so the fall
+     * does no damage (the "water bucket clutch"), then scoop the water back up. Not in the Nether, water boils there.
+     * Returns the cell where water was poured (to take back later), or null.
+     */
+    static BlockPos clutch(ServerPlayer p) {
+        if (p.onGround() || p.isInWater() || p.fallDistance < 4 || p.getDeltaMovement().y > -0.4) return null;
+        ServerLevel lvl = p.serverLevel();
+        if (lvl.dimensionType().ultraWarm()) return null;
+        int slot = Inv.find(p, st -> st.is(Items.WATER_BUCKET));
+        if (slot < 0) return null;
+        // Fall damage is fallDistance - 3: anything that would hurt is worth it.
+        BlockPos feet = p.blockPosition();
+        BlockPos ground = null;
+        for (int d = 1; d <= 5; d++) {
+            BlockPos q = feet.below(d);
+            if (!lvl.getBlockState(q).getCollisionShape(lvl, q).isEmpty()) {
+                ground = q;
+                break;
+            }
+            if (!lvl.getFluidState(q).isEmpty()) return null;
+        }
+        if (ground == null) return null;
+        // Lands within the next couple of ticks: pour now (water flows in the same tick it is placed).
+        double gap = p.getY() - (ground.getY() + 1);
+        if (gap > Math.max(2.0, -p.getDeltaMovement().y * 2.2)) return null;
+        Inv.select(p, slot);
+        if (p.isUsingItem()) p.stopUsingItem();
+        Body.setRot(p, p.getYRot(), 90f);
+        p.gameMode.useItem(p, lvl, p.getMainHandItem(), InteractionHand.MAIN_HAND);
+        BlockPos w = ground.above();
+        return lvl.getFluidState(w).is(FluidTags.WATER) ? w : null;
+    }
+
+    /** Takes back the clutch water once standing (an empty bucket in the hand, looking at the source). True when done. */
+    static boolean scoopClutch(ServerPlayer p, BlockPos w) {
+        ServerLevel lvl = p.serverLevel();
+        if (!lvl.getFluidState(w).isSource() || !lvl.getFluidState(w).is(FluidTags.WATER)) return true;
+        if (!p.onGround() && !p.isInWater()) return false;
+        int slot = Inv.find(p, st -> st.is(Items.BUCKET));
+        if (slot < 0) return true;
+        Inv.select(p, slot);
+        Body.lookAt(p, Vec3.atCenterOf(w).add(0, -0.3, 0));
+        p.gameMode.useItem(p, lvl, p.getMainHandItem(), InteractionHand.MAIN_HAND);
+        return !lvl.getFluidState(w).isSource();
+    }
+
     /** In lava: swim and jump straight for the nearest dry ground, nothing else matters. */
     static boolean escapeLava(ServerPlayer p) {
         if (!p.isInLava()) return false;
@@ -261,7 +308,7 @@ final class Vanilla {
                 pearls = Inv.count(p, st -> st.is(Items.ENDER_PEARL)), eyes = Inv.count(p, st -> st.is(Items.ENDER_EYE));
         var dim = p.serverLevel().dimension();
         boolean nether = dim == net.minecraft.world.level.Level.NETHER, end = dim == net.minecraft.world.level.Level.END;
-        if (end) return "kill the Ender Dragon with the fight_dragon tool (bow, 64+ arrows, armor, food, blocks)";
+        if (end) return "kill the Ender Dragon with the fight_dragon tool (bow, 64+ arrows, armor, food, blocks, a water bucket for falls, a carved pumpkin against endermen)";
         int eyePower = eyes + Math.min(pearls, rods * 2 + powder);
         if (eyePower >= 12) {
             if (nether) return "go back to the Overworld (use_portal) and look for the stronghold";
@@ -639,6 +686,12 @@ final class Vanilla {
                 final BlockPos c = cell;
                 b.nav.go(new PathSearch.Goal() {
                     @Override public boolean reached(int x, int y, int z) {
+                        // An End portal has no floor to walk on: stand on a frame next to it and step in.
+                        if (end && y == c.getY() + 1) {
+                            for (Direction d : Direction.Plane.HORIZONTAL) {
+                                if (lvl.getBlockState(new BlockPos(x, c.getY(), z).relative(d)).is(Blocks.END_PORTAL)) return true;
+                            }
+                        }
                         return x == c.getX() && y == c.getY() && z == c.getZ();
                     }
 
@@ -650,9 +703,21 @@ final class Vanilla {
             Nav.St st = b.nav.tick(p);
             if (st == Nav.St.FAILED) fail("could not walk into the portal at " + Actions.fmt(cell) + " (" + b.nav.error + ")");
             else if (st == Nav.St.ARRIVED || st == Nav.St.IDLE) {
-                // Step the last bit into the middle of the portal block.
-                Body.lookAt(p, Vec3.atBottomCenterOf(cell));
-                Vec3 d = Vec3.atBottomCenterOf(cell).subtract(p.position());
+                // Step the last bit into the middle of the portal block (for an End portal the one next to the frame).
+                BlockPos to = cell;
+                if (end) {
+                    double bd = Double.MAX_VALUE;
+                    for (BlockPos q : BlockPos.betweenClosed(cell.offset(-4, 0, -4), cell.offset(4, 0, 4))) {
+                        if (!lvl.getBlockState(q).is(Blocks.END_PORTAL)) continue;
+                        double d2 = q.distToCenterSqr(p.getX(), q.getY() + 0.5, p.getZ());
+                        if (d2 < bd) {
+                            bd = d2;
+                            to = q.immutable();
+                        }
+                    }
+                }
+                Body.lookAt(p, Vec3.atBottomCenterOf(to));
+                Vec3 d = Vec3.atBottomCenterOf(to).subtract(p.position());
                 p.setDeltaMovement(d.x * 0.3, p.getDeltaMovement().y, d.z * 0.3);
             }
         }
@@ -1141,6 +1206,45 @@ final class Vanilla {
             }
             var dragons = lvl.getDragons();
             var dragon = dragons.isEmpty() ? null : dragons.get(0);
+            // A carved pumpkin on the head: endermen do not get angry when it looks at them (it looks around a lot here).
+            var headSlot = net.minecraft.world.entity.EquipmentSlot.HEAD;
+            int pk = Inv.find(p, st -> st.is(Items.CARVED_PUMPKIN));
+            if (pk >= 0 && !p.getItemBySlot(headSlot).is(Items.CARVED_PUMPKIN)) {
+                ItemStack old = p.getItemBySlot(headSlot).copy();
+                p.setItemSlot(headSlot, p.getInventory().getItem(pk).split(1));
+                if (!old.isEmpty() && !p.getInventory().add(old)) p.drop(old, false);
+                log.add("put on a carved pumpkin so endermen stay calm");
+            }
+            if (Boolean.getBoolean("claudecompanion.debugHurt") && ticks % 200 == 0) {
+                int n = lvl.getEntitiesOfClass(net.minecraft.world.entity.boss.enderdragon.EndCrystal.class, new net.minecraft.world.phys.AABB(-120, 0, -120, 120, 140, 120)).size();
+                var dr = lvl.getDragons();
+                System.out.printf(java.util.Locale.ROOT, "[cc-dragon] crystals=%d dragon=%s hp=%.0f at %s%n", n, dr.isEmpty() ? "none" : "yes",
+                        dr.isEmpty() ? 0f : dr.get(0).getHealth(), p.blockPosition().toShortString());
+            }
+            // Keeps a drawn bow drawn (the bot lets go of combat items on ticks without a fight).
+            b.combatTick = b.tickCount;
+            mobsOnMe = !lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, p.getBoundingBox().inflate(8),
+                    m -> m.isAlive() && m.getTarget() == p && !(m instanceof net.minecraft.world.entity.boss.enderdragon.EnderDragon)).isEmpty();
+            var fightData = lvl.getDragonFight();
+            boolean killed = fightData != null && fightData.hasPreviouslyKilledDragon();
+            if (dragon == null && !killed) {
+                // Not loaded yet (it lives over the middle of the island): walk in until it shows up.
+                status = "looking for the dragon, walking to the middle of the island";
+                if (++waitDragon > 20 * 90) {
+                    fail("no dragon anywhere after 90 seconds, but the game says it was never killed");
+                    return;
+                }
+                if (Math.hypot(p.getX(), p.getZ()) > 40 && sub == null) sub = new Actions.GoTo(new Vec3(20, 64, 0), null, 8, true);
+                if (sub != null) {
+                    sub.ticks++;
+                    sub.tick(b, p);
+                    if (sub.done()) {
+                        sub.cleanup(b, p);
+                        sub = null;
+                    }
+                }
+                return;
+            }
             if (dragon == null || !dragon.isAlive()) {
                 ok("the Ender Dragon is dead! The exit portal in the middle of the island (0 ~ 0) takes you home. " + String.join("; ", log));
                 return;
@@ -1169,6 +1273,12 @@ final class Vanilla {
                 fail(crystals.size() + " end crystals still heal the dragon and I have no bow with arrows. Bring a bow and 64 arrows");
                 return;
             }
+            if (crystals.isEmpty() && !skipped.isEmpty() && retries < 3) {
+                // Everything else is down: try the skipped ones again, from somewhere else this time.
+                retries++;
+                skipped.clear();
+                return;
+            }
             if (crystal == null || !crystal.isAlive()) {
                 crystal = null;
                 crystals.sort(java.util.Comparator.comparingDouble(e -> e.distanceToSqr(p)));
@@ -1186,15 +1296,39 @@ final class Vanilla {
             fightDragon(b, p, dragon);
         }
 
+        private net.minecraft.world.entity.projectile.AbstractArrow tracked;
+        private Vec3 trackedAim;
+        private double best;
+
+        private int waitDragon, retries;
+        /** Something besides the dragon is after it (an angry enderman): the defend reflex handles that one. */
+        private boolean mobsOnMe;
+
+        @Override
+        boolean ownsCombat() {
+            return !mobsOnMe;
+        }
+
         private void shootCrystal(Bot b, ServerPlayer p) {
             ServerLevel lvl = p.serverLevel();
+            if (tracked != null) {
+                double d = tracked.position().distanceTo(trackedAim);
+                if (d < best) best = d;
+                if (!tracked.isAlive() || tracked.getDeltaMovement().lengthSqr() < 0.01 || tracked.tickCount > 80) {
+                    System.out.printf(java.util.Locale.ROOT, "[cc-arrow] from %.1f %.1f %.1f aim %.1f %.1f %.1f closest %.2f end %.1f %.1f %.1f alive=%b%n",
+                            p.getX(), p.getEyeY(), p.getZ(), trackedAim.x, trackedAim.y, trackedAim.z, best,
+                            tracked.getX(), tracked.getY(), tracked.getZ(), tracked.isAlive());
+                    tracked = null;
+                }
+            }
             Vec3 c = crystal.position().add(0, 1.0, 0);
             boolean caged = false;
             for (BlockPos q : BlockPos.betweenClosed(crystal.blockPosition().offset(-2, -1, -2), crystal.blockPosition().offset(2, 3, 2)))
                 if (lvl.getBlockState(q).is(Blocks.IRON_BARS)) caged = true;
-            boolean clear = clearShot(p, c);
+            float[] arc = arcAim(p, p.getEyePosition(), c);
+            boolean clear = arc != null;
             double h = Math.hypot(c.x - p.getX(), c.z - p.getZ());
-            if (!clear || h > 48 || h < 6) {
+            if (!clear || h > 90 || h < 6) {
                 if (caged && !clear) {
                     // Open the cage on the side facing the middle of the island, then shoot from out there.
                     step = "opening the cage of the crystal at " + Actions.fmt(crystal.blockPosition());
@@ -1223,7 +1357,12 @@ final class Vanilla {
                 if (p.isUsingItem()) p.stopUsingItem();
                 Inv.select(p, Fight.bowSlot(p));
             }
-            float[] aim = Fight.aimAt(p, c);
+            // The shield or food in use would be what gets "released": only the drawn bow counts.
+            if (p.isUsingItem() && !(p.getUseItem().getItem() instanceof net.minecraft.world.item.BowItem)) p.stopUsingItem();
+            float[] aim = arc;
+            if (Boolean.getBoolean("claudecompanion.debugHurt") && ticks % 40 == 0)
+                System.out.printf(java.util.Locale.ROOT, "[cc-bow] aim=%s using=%b item=%s ticks=%d main=%s%n", aim == null ? "null" : aim[0] + "/" + aim[1],
+                        p.isUsingItem(), p.getUseItem(), p.getTicksUsingItem(), p.getMainHandItem());
             if (aim == null) {
                 Body.lookAt(p, c);
                 return;
@@ -1234,12 +1373,94 @@ final class Vanilla {
                 b.combatUsing = true;
             } else if (p.getTicksUsingItem() >= 22) {
                 p.releaseUsingItem();
+                if (Boolean.getBoolean("claudecompanion.debugHurt")) {
+                    var arrows = lvl.getEntitiesOfClass(net.minecraft.world.entity.projectile.AbstractArrow.class, p.getBoundingBox().inflate(3), a -> a.getOwner() == p);
+                    if (!arrows.isEmpty()) {
+                        tracked = arrows.get(0);
+                        trackedAim = c;
+                        best = 999;
+                    }
+                }
                 if (++aimTicks > 12) {
                     skipped.add(crystal.getUUID());
                     log.add("12 arrows missed the crystal at " + Actions.fmt(crystal.blockPosition()));
                     crystal = null;
                 }
             }
+        }
+
+        /**
+         * Yaw and pitch for a full power arrow from eye that really flies to t: the arrow is simulated tick by tick
+         * (speed 3, drag 0.99, gravity 0.05) and the flat arc is tried first, then the high lob. A lob comes down onto
+         * a crystal on a tall tower from above, where the straight line from the ground hits the tower's edge. Null
+         * when no arc gets there without hitting a block.
+         */
+        static float[] arcAim(ServerPlayer p, Vec3 eye, Vec3 t) {
+            Vec3 from = eye.subtract(0, 0.1, 0);
+            double hd = Math.hypot(t.x - from.x, t.z - from.z);
+            if (hd < 1) return null;
+            double dy = t.y - from.y;
+            // Vertical miss at the target's distance for each elevation; roots are the hits.
+            double prevE = -30, prevM = arcMiss(hd, dy, prevE);
+            List<Double> roots = new ArrayList<>();
+            for (double e = -29.5; e <= 85; e += 0.5) {
+                double m = arcMiss(hd, dy, e);
+                if (!Double.isNaN(m) && !Double.isNaN(prevM) && Math.signum(m) != Math.signum(prevM)) {
+                    double lo = prevE, hi = e;
+                    for (int i = 0; i < 20; i++) {
+                        double mid = (lo + hi) / 2, mm = arcMiss(hd, dy, mid);
+                        if (Double.isNaN(mm) || Math.signum(mm) == Math.signum(prevM)) lo = mid;
+                        else hi = mid;
+                    }
+                    roots.add((lo + hi) / 2);
+                }
+                prevE = e;
+                prevM = m;
+            }
+            float yaw = (float) (Math.toDegrees(Math.atan2(t.z - from.z, t.x - from.x)) - 90.0);
+            for (double e : roots) {
+                if (arcClear(p, from, t, hd, e)) return new float[]{yaw, (float) -e};
+            }
+            return null;
+        }
+
+        /** Height of the arrow minus dy when it has gone hd blocks out, NaN when it never gets that far. */
+        private static double arcMiss(double hd, double dy, double elevDeg) {
+            double r = Math.toRadians(elevDeg);
+            double vx = Math.cos(r) * Fight.ARROW_SPEED, vy = Math.sin(r) * Fight.ARROW_SPEED, x = 0, y = 0;
+            for (int i = 0; i < 200; i++) {
+                double nx = x + vx, ny = y + vy;
+                if (nx >= hd) return y + (ny - y) * (hd - x) / (nx - x) - dy;
+                x = nx;
+                y = ny;
+                vx *= 0.99;
+                vy = vy * 0.99 - 0.05;
+                if (y < dy - 60) return Double.NaN;
+            }
+            return Double.NaN;
+        }
+
+        /** The simulated arc reaches t without a block in the way. */
+        private static boolean arcClear(ServerPlayer p, Vec3 from, Vec3 t, double hd, double elevDeg) {
+            ServerLevel lvl = p.serverLevel();
+            double r = Math.toRadians(elevDeg);
+            double ux = (t.x - from.x) / hd, uz = (t.z - from.z) / hd;
+            double vh = Math.cos(r) * Fight.ARROW_SPEED, vy = Math.sin(r) * Fight.ARROW_SPEED, h = 0;
+            Vec3 pos = from;
+            for (int i = 0; i < 200; i++) {
+                double step = Math.min(vh, hd - h);
+                Vec3 next = pos.add(ux * step, vy * (step / vh), uz * step);
+                var hit = lvl.clip(new net.minecraft.world.level.ClipContext(pos, next,
+                        net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, p));
+                // Near the end the crystal itself (2 blocks wide) takes the arrow first.
+                if (hit.getType() != net.minecraft.world.phys.HitResult.Type.MISS && hit.getLocation().distanceTo(t) > 1.2) return false;
+                h += step;
+                pos = next;
+                if (h >= hd - 1e-6) return pos.distanceTo(t) < 1.0;
+                vh *= 0.99;
+                vy = vy * 0.99 - 0.05;
+            }
+            return false;
         }
 
         /** Nothing solid between the eye and the point. */
@@ -1258,7 +1479,7 @@ final class Vanilla {
             ServerLevel lvl = p.serverLevel();
             Vec3 best = null;
             double bd = Double.MAX_VALUE;
-            for (int r = 20; r <= 40; r += 10) {
+            for (int r = 20; r <= 80; r += 10) {
                 for (int i = 0; i < 24; i++) {
                     double a = i * Math.PI / 12;
                     int x = (int) Math.floor(c.x + Math.cos(a) * r), z = (int) Math.floor(c.z + Math.sin(a) * r);
@@ -1267,7 +1488,7 @@ final class Vanilla {
                     if (y <= lvl.getMinBuildHeight() + 1) continue;
                     if (!lvl.getBlockState(new BlockPos(x, y - 1, z)).is(Blocks.END_STONE)) continue;
                     Vec3 eye = new Vec3(x + 0.5, y + 1.62, z + 0.5);
-                    if (!clearFrom(p, eye, c)) continue;
+                    if (arcAim(p, eye, c) == null) continue;
                     double d = eye.distanceToSqr(p.position());
                     if (d < bd) {
                         bd = d;
@@ -1278,23 +1499,58 @@ final class Vanilla {
             return best;
         }
 
-        /** Pillar up beside the tower to the crystal's height, break the bars facing the island's middle, come back down. */
+        /**
+         * Iron bars on the line from eye to t, or null when something else (obsidian, the tower) blocks it. Arrows do not
+         * pass bars, but one or two broken bars are a big enough window.
+         */
+        private static List<BlockPos> barsOnLine(ServerPlayer p, Vec3 eye, Vec3 t) {
+            ServerLevel lvl = p.serverLevel();
+            List<BlockPos> bars = new ArrayList<>();
+            Vec3 from = eye, dir = t.subtract(eye).normalize();
+            for (int i = 0; i < 8; i++) {
+                var hit = lvl.clip(new net.minecraft.world.level.ClipContext(from, t,
+                        net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, p));
+                if (hit.getType() == net.minecraft.world.phys.HitResult.Type.MISS) return bars;
+                BlockPos q = hit.getBlockPos();
+                if (!lvl.getBlockState(q).is(Blocks.IRON_BARS)) return null;
+                if (!bars.contains(q)) bars.add(q.immutable());
+                // Go on from just past this bar block.
+                from = hit.getLocation().add(dir.scale(0.05));
+                while (BlockPos.containing(from).equals(q)) from = from.add(dir.scale(0.1));
+            }
+            return null;
+        }
+
+        /**
+         * A caged crystal: pick a ground spot 20 to 40 blocks off whose line to the crystal is blocked only by bars, then
+         * pillar up and break just those bars (one or two), not the whole cage, and shoot from that spot.
+         */
         private Action cage(ServerPlayer p, BlockPos cr) {
             ServerLevel lvl = p.serverLevel();
-            // The tower top is under the crystal; its side facing the middle.
-            Vec3 in = new Vec3(-cr.getX(), 0, -cr.getZ()).normalize();
-            Direction face = Direction.getNearest(in.x, 0, in.z);
-            List<BlockPos> bars = new ArrayList<>();
-            for (BlockPos q : BlockPos.betweenClosed(cr.offset(-2, -1, -2), cr.offset(2, 3, 2))) {
-                if (!lvl.getBlockState(q).is(Blocks.IRON_BARS)) continue;
-                // Bars on the side facing the middle.
-                int along = (q.getX() - cr.getX()) * face.getStepX() + (q.getZ() - cr.getZ()) * face.getStepZ();
-                if (along >= 1) bars.add(q.immutable());
+            Vec3 c = crystal.position().add(0, 1.0, 0);
+            List<BlockPos> best = null;
+            double bd = Double.MAX_VALUE;
+            for (int r = 20; r <= 40; r += 10) {
+                for (int i = 0; i < 24; i++) {
+                    double a = i * Math.PI / 12;
+                    int x = (int) Math.floor(c.x + Math.cos(a) * r), z = (int) Math.floor(c.z + Math.sin(a) * r);
+                    if (!lvl.hasChunk(x >> 4, z >> 4)) continue;
+                    int y = lvl.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+                    if (y <= lvl.getMinBuildHeight() + 1 || !lvl.getBlockState(new BlockPos(x, y - 1, z)).is(Blocks.END_STONE)) continue;
+                    List<BlockPos> bars = barsOnLine(p, new Vec3(x + 0.5, y + 1.62, z + 0.5), c);
+                    if (bars == null || bars.isEmpty()) continue;
+                    // Fewest bars, then closest to where it stands.
+                    double score = bars.size() * 1000 + Math.hypot(x - p.getX(), z - p.getZ());
+                    if (score < bd) {
+                        bd = score;
+                        best = bars;
+                    }
+                }
             }
-            if (bars.isEmpty()) return null;
-            bars.sort(java.util.Comparator.comparingInt(BlockPos::getY));
-            Plans.Seq s = new Plans.Seq("open_cage", "opened the cage at " + Actions.fmt(cr));
-            for (BlockPos q : bars) s.step("bars", new Actions.BreakAt(q), true);
+            if (best == null) return null;
+            best.sort(java.util.Comparator.comparingInt(BlockPos::getY));
+            Plans.Seq s = new Plans.Seq("open_cage", "opened a window in the cage at " + Actions.fmt(cr));
+            for (BlockPos q : best) s.step("bars", new Actions.BreakAt(q), true);
             return s;
         }
 
