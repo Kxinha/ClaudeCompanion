@@ -141,8 +141,9 @@ public final class BotTools {
                         + "dragon's head while it sits on the portal and shoots it while it flies, stepping out of its breath. Needs a bow and lots of arrows, "
                         + "a sword, armor, food and blocks. Runs until the dragon dies; you get events on the way.",
                 props()));
-        a.add(tool("barter", "Nether, wearing a gold armor piece: walks to a calm adult piglin, tosses it gold ingots one at a time and picks up "
-                        + "what it throws back. About 1 in 20 trades gives ender pearls (4 to 8), so 30+ ingots for a stack of pearls.",
+        a.add(tool("barter", "Nether, wearing a gold armor piece: tosses gold ingots to every calm adult piglin nearby (each looks one over "
+                        + "for 6 s) and picks up what they throw back. About 1 in 46 trades gives ender pearls (2 to 4, vanilla table "
+                        + "weight 10 of 459), so roughly 150 ingots for 10 pearls; more piglins around make it faster.",
                 props("ingots", "integer", "Gold ingots to trade, default all you carry, max 64.")));
         a.add(tool("use_portal", "Walk into the nearest lit Nether portal (or End portal with end true) within 48 blocks and stand in it "
                         + "until it takes you to the other dimension. Write the portal coordinates in your notes first, it is your way home.",
