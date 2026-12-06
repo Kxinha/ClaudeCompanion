@@ -85,6 +85,31 @@ final class Fight {
     }
 
     /** Ground ahead in the direction (dx, dz) is safe to run on for a few blocks: no holes, lava or fire. */
+    /**
+     * Running that way passes along a drop into lava, like a Nether fortress bridge: one hit of knockback there kills,
+     * so it is better to stand and fight with the shield.
+     */
+    static boolean lavaEdge(ServerPlayer p, double dx, double dz, double dist) {
+        double len = Math.hypot(dx, dz);
+        if (len < 1e-4) return false;
+        dx /= len;
+        dz /= len;
+        World w = new World(p.serverLevel());
+        int fy = BlockPos.containing(p.getX(), p.getY() + 0.05, p.getZ()).getY();
+        for (double s = 0; s <= dist; s += 1) {
+            for (double side = -1.5; side <= 1.5; side += 1.5) {
+                int x = (int) Math.floor(p.getX() + dx * s - dz * side), z = (int) Math.floor(p.getZ() + dz * s + dx * side);
+                for (int d = 0; d <= 48; d++) {
+                    BlockState b = w.state(x, fy - d, z);
+                    if (b == null) break;
+                    if (World.isLava(b)) return true;
+                    if (!w.passable(x, fy - d, z)) break;
+                }
+            }
+        }
+        return false;
+    }
+
     static boolean safeAhead(ServerPlayer p, double dx, double dz, double dist) {
         double len = Math.hypot(dx, dz);
         if (len < 1e-4) return true;
@@ -135,11 +160,18 @@ final class Fight {
             b.shieldUntil = Math.max(b.shieldUntil, b.tickCount + Math.max(0, 20 - shooter.getTicksUsingItem()) + flight + 2);
             b.shieldFrom = shooter.position();
         }
+        for (Blaze bl : p.serverLevel().getEntitiesOfClass(Blaze.class, p.getBoundingBox().inflate(20),
+                m -> m.isAlive() && m.getTarget() == p && m.isOnFire() && m.hasLineOfSight(p))) {
+            // Glowing: its fireballs come any moment, three in a row.
+            b.shieldUntil = Math.max(b.shieldUntil, b.tickCount + 6);
+            b.shieldFrom = bl.getEyePosition();
+        }
         Vec3 eye = p.getEyePosition();
-        for (net.minecraft.world.entity.projectile.AbstractArrow a : p.serverLevel().getEntitiesOfClass(
-                net.minecraft.world.entity.projectile.AbstractArrow.class, p.getBoundingBox().inflate(14))) {
+        for (net.minecraft.world.entity.projectile.Projectile a : p.serverLevel().getEntitiesOfClass(
+                net.minecraft.world.entity.projectile.Projectile.class, p.getBoundingBox().inflate(14),
+                e -> e instanceof net.minecraft.world.entity.projectile.AbstractArrow || e instanceof net.minecraft.world.entity.projectile.SmallFireball)) {
             Vec3 v = a.getDeltaMovement();
-            if (a.getOwner() == p || v.lengthSqr() < 0.25) continue;
+            if (a.getOwner() == p || v.lengthSqr() < (a instanceof net.minecraft.world.entity.projectile.SmallFireball ? 0.01 : 0.25)) continue;
             Vec3 to = eye.subtract(a.position());
             double t = to.dot(v) / v.lengthSqr();
             if (t <= 0 || t > 12) continue;
@@ -239,6 +271,37 @@ final class Fight {
         return n;
     }
 
+    /**
+     * A neutral mob (zombified piglin, enderman, iron golem) stands close enough to get caught by a sword's sweep:
+     * a sprint hit never sweeps, so it hits that way. Hitting one by accident brings the whole group.
+     */
+    static void noSweep(ServerPlayer p, net.minecraft.world.entity.Entity target) {
+        if (!p.onGround()) return;
+        if (!p.serverLevel().getEntitiesOfClass(LivingEntity.class, target.getBoundingBox().inflate(1.5, 0.25, 1.5),
+                e -> e != target && e != p && e instanceof net.minecraft.world.entity.NeutralMob && e.isAlive()).isEmpty()) p.setSprinting(true);
+    }
+
+    /** Something it must not hit is near the arrow's line to the target. */
+    static boolean neutralInLine(ServerPlayer p, Vec3 to) {
+        Vec3 from = p.getEyePosition(), d = to.subtract(from);
+        double len = d.length();
+        if (len < 0.5) return false;
+        Vec3 u = d.scale(1 / len);
+        for (LivingEntity e : p.serverLevel().getEntitiesOfClass(LivingEntity.class, new net.minecraft.world.phys.AABB(from, to).inflate(2),
+                e -> e instanceof net.minecraft.world.entity.NeutralMob && e.isAlive() && !(e instanceof net.minecraft.world.entity.Mob m && m.getTarget() == p))) {
+            Vec3 c = e.position().add(0, e.getBbHeight() / 2, 0).subtract(from);
+            double t = c.dot(u);
+            if (t < 0 || t > len) continue;
+            if (c.subtract(u.scale(t)).length() < 1.6) return true;
+        }
+        return false;
+    }
+
+    /** Shoots from afar. Wither skeletons are skeletons in the code but swing a sword. */
+    static boolean shooter(net.minecraft.world.entity.Entity m) {
+        return m instanceof RangedAttackMob && !(m instanceof net.minecraft.world.entity.monster.WitherSkeleton);
+    }
+
     /** Mobs better shot than hit: creepers blow up, the others shoot back, fly or stand where it cannot walk. */
     static boolean wantsBow(ServerPlayer p, LivingEntity t, Chase c) {
         if (p.isInWater() || bowSlot(p) < 0 || !p.hasLineOfSight(t)) return false;
@@ -247,7 +310,7 @@ final class Fight {
         if (t instanceof Creeper) return true;
         if (c.ranged) return d > 3.5;
         if (d < 6) return false;
-        if (t instanceof RangedAttackMob || t instanceof FlyingMob || t instanceof Blaze) return true;
+        if (shooter(t) || t instanceof FlyingMob || t instanceof Blaze) return true;
         double dy = t.getY() - p.getY();
         return c.navFails > 0 || dy > 2.5 || dy < -4;
     }
@@ -263,8 +326,10 @@ final class Fight {
     /** A skeleton or similar is drawing a bow at it right now, with a clear shot. */
     static net.minecraft.world.entity.Mob shooterAiming(ServerPlayer p) {
         for (net.minecraft.world.entity.Mob m : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.Mob.class,
-                p.getBoundingBox().inflate(24), m -> m instanceof RangedAttackMob && m.isAlive() && m.getTarget() == p
-                        && m.isUsingItem() && m.distanceTo(p) > 5 && m.hasLineOfSight(p))) {
+                p.getBoundingBox().inflate(24), m -> m.isAlive() && m.getTarget() == p && m.distanceTo(p) > 3 && m.hasLineOfSight(p)
+                        && (shooter(m) && m.isUsingItem() && m.distanceTo(p) > 5
+                            // A blaze glows (on fire) while it charges its three fireballs.
+                            || m instanceof Blaze && m.isOnFire()))) {
             return m;
         }
         return null;
@@ -308,7 +373,7 @@ final class Fight {
             if (!p.isUsingItem()) {
                 p.gameMode.useItem(p, p.serverLevel(), p.getMainHandItem(), InteractionHand.MAIN_HAND);
                 b.combatUsing = true;
-            } else if (p.getTicksUsingItem() >= 20) {
+            } else if (p.getTicksUsingItem() >= 20 && !neutralInLine(p, t.position().add(0, t.getBbHeight() / 2, 0))) {
                 p.releaseUsingItem();
                 c.shots++;
             }
@@ -336,6 +401,15 @@ final class Fight {
         sol = elevation(Math.hypot(ax - from.x, az - from.z), ay - from.y, ARROW_SPEED);
         if (sol == null) return null;
         float yaw = (float) (Math.toDegrees(Math.atan2(az - from.z, ax - from.x)) - 90.0);
+        return new float[]{yaw, (float) -sol[0]};
+    }
+
+    /** Yaw and pitch that put a full power arrow on a still point, or null when out of range. */
+    static float[] aimAt(ServerPlayer p, Vec3 t) {
+        Vec3 from = p.getEyePosition().subtract(0, 0.1, 0);
+        double[] sol = elevation(Math.hypot(t.x - from.x, t.z - from.z), t.y - from.y, ARROW_SPEED);
+        if (sol == null) return null;
+        float yaw = (float) (Math.toDegrees(Math.atan2(t.z - from.z, t.x - from.x)) - 90.0);
         return new float[]{yaw, (float) -sol[0]};
     }
 
@@ -407,6 +481,7 @@ final class Fight {
                 boolean creeper = t instanceof Creeper;
                 // Against creepers a sprint hit pushes them away (no critical, but the fuse stops); otherwise crit.
                 p.setSprinting(creeper);
+                noSweep(p, t);
                 p.attack(t);
                 p.swing(InteractionHand.MAIN_HAND, true);
                 p.setSprinting(false);
@@ -415,7 +490,7 @@ final class Fight {
                 // Hit and step back: a zombie cannot hit what is out of its reach while the swing recharges.
                 // With a shield it blocks instead. Not against shooters, they keep their distance anyway.
                 if (creeper) c.backoff = 14;
-                else if (!hasShield(p) && !(t instanceof RangedAttackMob)) c.backoff = 6;
+                else if (!hasShield(p) && !shooter(t)) c.backoff = 6;
             }
         }
 
@@ -437,7 +512,8 @@ final class Fight {
             if (b.nav.state() == Nav.St.WORKING) b.nav.stop(p);
             c.goalAt = null;
             Body.lookAt(p, t);
-            p.zza = r > 2.0 && (direct || horiz > 1.2) ? 1f : 0f;
+            // Never off a bridge edge after something hovering over the drop (blazes over the lava sea).
+            p.zza = r > 2.0 && (direct || horiz > 1.2) && safeAhead(p, dx, dz, 1.5) ? 1f : 0f;
             p.setSprinting(Config.botSprint && horiz > 5 && p.getFoodData().getFoodLevel() > 6 && !inWater);
             if (inWater && (dy > -0.5 || p.isEyeInFluid(FluidTags.WATER))) p.setJumping(true);
             else if (p.horizontalCollision && p.onGround()) p.setJumping(true);

@@ -81,7 +81,7 @@ public final class BotTools {
                 props("direction", "string", "north, south, east, west, northeast, northwest, southeast, southwest, or any. Default any.",
                         "distance", "integer", "How far to walk, default 128, max 1500.",
                         "looking_for", "string", "Optional block or entity to find, for example food (any animal that gives meat), cow, village, "
-                                + "oak_log, iron_ore, #minecraft:logs.")));
+                                + "oak_log, iron_ore, #minecraft:logs, fortress (Nether fortress, seen from up to 96 blocks away), bastion.")));
         a.add(tool("build", "Place many blocks of one kind in a box between two corners, or at a list of spots, layer by layer from the bottom. "
                         + "Good for walls, floors, roofs, pillars and shelters. Skips spots that already have a block.",
                 props("item", "string", "Block item to place, for example cobblestone or oak_planks.",
@@ -130,6 +130,20 @@ public final class BotTools {
                         + "a 4 wide 5 tall frame (filler blocks in the 4 corners) in front of you and lights it with flint and steel.",
                 props("x", "integer", "Optional bottom left corner of the frame; omit to pick open flat ground in front of you.",
                         "y", "integer", "", "z", "integer", "")));
+        a.add(tool("blaze_rods", "In a Nether fortress: finds the blaze spawner (within 128 blocks), waits near it and kills the blazes it spawns "
+                        + "until you have enough blaze rods (7 make the 14 powder for 12 eyes of ender with spare). Bring a bow, a shield, food and armor.",
+                props("count", "integer", "Blaze rods to have, default 7.")));
+        a.add(tool("find_stronghold", "In the Overworld with eyes of ender: throws an eye and watches where it flies, walks sideways and throws again, "
+                        + "goes to where the lines cross, and when an eye dives down digs a staircase down to the stronghold. When it sees the "
+                        + "portal room it puts eyes in the empty frames and opens the End portal. Picks thrown eyes back up (1 in 5 breaks), so bring 12 plus a few.",
+                props()));
+        a.add(tool("fight_dragon", "In the End: crosses to the island, shoots every end crystal with the bow (opens caged ones first), then hits the "
+                        + "dragon's head while it sits on the portal and shoots it while it flies, stepping out of its breath. Needs a bow and lots of arrows, "
+                        + "a sword, armor, food and blocks. Runs until the dragon dies; you get events on the way.",
+                props()));
+        a.add(tool("barter", "Nether, wearing a gold armor piece: walks to a calm adult piglin, tosses it gold ingots one at a time and picks up "
+                        + "what it throws back. About 1 in 20 trades gives ender pearls (4 to 8), so 30+ ingots for a stack of pearls.",
+                props("ingots", "integer", "Gold ingots to trade, default all you carry, max 64.")));
         a.add(tool("use_portal", "Walk into the nearest lit Nether portal (or End portal with end true) within 48 blocks and stand in it "
                         + "until it takes you to the other dimension. Write the portal coordinates in your notes first, it is your way home.",
                 props("end", "boolean", "Use an End portal instead of a Nether portal.")));
@@ -212,7 +226,7 @@ public final class BotTools {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
                     "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
-                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook", "screen", "cast", "smith", "charcoal_pit", "forge", "alloy", "nether_portal", "use_portal" -> true;
+                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook", "screen", "cast", "smith", "charcoal_pit", "forge", "alloy", "nether_portal", "use_portal", "blaze_rods", "find_stronghold", "fight_dragon", "barter" -> true;
             default -> false;
         };
     }
@@ -666,6 +680,18 @@ public final class BotTools {
                         cabin, bool(a, "gather", true));
                 return o instanceof String msg ? new Err(msg) : o;
             }
+            case "barter" -> {
+                return new Vanilla.Barter(clamp(integer(a, "ingots", 64), 1, 64));
+            }
+            case "fight_dragon" -> {
+                return new Vanilla.Dragon();
+            }
+            case "find_stronghold" -> {
+                return new Vanilla.Stronghold();
+            }
+            case "blaze_rods" -> {
+                return new Vanilla.BlazeRods(clamp(integer(a, "count", 7), 1, 64));
+            }
             case "use_portal" -> {
                 return new Vanilla.UsePortal(bool(a, "end", false));
             }
@@ -790,6 +816,14 @@ public final class BotTools {
         if (!q.isEmpty()) {
             String e = q.toLowerCase(Locale.ROOT).replace(' ', '_');
             if (e.equals("village") || e.equals("villages")) e = "villager";
+            String structure = switch (e.replace("minecraft:", "")) {
+                case "fortress", "nether_fortress", "fortresses" -> "minecraft:nether_bricks";
+                case "bastion", "bastion_remnant" -> "minecraft:gilded_blackstone";
+                default -> null;
+            };
+            if (structure != null) {
+                return new Actions.Explore(Double.parseDouble(d[1]), Double.parseDouble(d[2]), d[0], dist, q, Inv.blockFilter(structure), null).far();
+            }
             if (Actions.foodWord(e)) {
                 entities = Actions::foodAnimal;
                 q = "food animals";

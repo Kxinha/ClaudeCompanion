@@ -2143,6 +2143,41 @@ final class Actions {
             this.entities = entities;
         }
 
+        /** Big buildings show from far away: scan up to 96 blocks around, sampled, not just 24. */
+        private boolean far;
+
+        Explore far() {
+            far = true;
+            return this;
+        }
+
+        private BlockPos farFind(ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            BlockPos c = p.blockPosition();
+            BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
+            BlockPos best = null;
+            double bd = Double.MAX_VALUE;
+            int y0 = Math.max(lvl.getMinBuildHeight(), c.getY() - 48), y1 = Math.min(lvl.getMaxBuildHeight() - 1, c.getY() + 48);
+            for (int x = -96; x <= 96; x += 3) {
+                for (int z = -96; z <= 96; z += 3) {
+                    if (x * x + z * z > 96 * 96) continue;
+                    int cx = (c.getX() + x) >> 4, cz = (c.getZ() + z) >> 4;
+                    if (!lvl.hasChunk(cx, cz)) continue;
+                    for (int y = y0; y <= y1; y += 2) {
+                        m.set(c.getX() + x, y, c.getZ() + z);
+                        if (!blocks.test(lvl.getBlockState(m))) continue;
+                        double d = m.distSqr(c);
+                        if (d < bd) {
+                            bd = d;
+                            best = m.immutable();
+                        }
+                        break;
+                    }
+                }
+            }
+            return best;
+        }
+
         private String summary() {
             StringBuilder sb = new StringBuilder();
             if (!biomes.isEmpty()) sb.append(" Biomes ").append(String.join(", ", biomes)).append('.');
@@ -2209,7 +2244,7 @@ final class Actions {
                     return;
                 }
                 if (blocks != null) {
-                    List<BlockPos> l = findBlocks(p, blocks, 24, 1, null);
+                    List<BlockPos> l = far && ticks % 60 == 1 ? java.util.Optional.ofNullable(farFind(p)).map(List::of).orElse(List.of()) : findBlocks(p, blocks, 24, 1, null);
                     if (!l.isEmpty()) {
                         BlockPos f = l.get(0);
                         ok(String.format(Locale.ROOT, "found %s at %s, %.0f blocks from me, after %.0f blocks %s. I am at %s.%s",
