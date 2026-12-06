@@ -85,6 +85,8 @@ public final class Bot {
     private int pillarLeft;
     private BlockPos pillarBase;
     private int pillarTicks;
+    private Vanilla.Bunker bunker;
+    private int bunkerEnd = -1000;
     /** Top of the pillar it waits on until it healed or the crowd is gone. */
     private BlockPos perch;
     private int perchQuiet;
@@ -380,6 +382,9 @@ public final class Bot {
                 session.event("I am hungry (food " + p.getFoodData().getFoodLevel() + "/20) and have no food.", true);
             }
         }
+        if (Vanilla.escapeFire(p)) return;
+        // Not while it makes obsidian on purpose from a lava pool.
+        if (Config.botDefend && !(action != null && action.kind.equals("nether_portal")) && Vanilla.plugLava(this, p)) return;
         if (reflexEat != null) {
             reflexEat.ticks++;
             reflexEat.tick(this, p);
@@ -612,6 +617,15 @@ public final class Bot {
     private boolean defend(ServerPlayer p) {
         ServerPlayer o = owner();
         if (pillarLeft > 0) return pillarTick(p);
+        if (bunker != null) {
+            if (bunker.tick(this, p, p.getHealth() >= 16 || !canHeal(p))) {
+                combatTick = tickCount;
+                return true;
+            }
+            if (!bunker.placed.isEmpty()) session.event("Left the shelter at " + Actions.fmt(bunker.at) + ", health " + Math.round(p.getHealth()) + "/20.", false);
+            bunker = null;
+            bunkerEnd = tickCount;
+        }
         if (perch != null && perchTick(p)) return true;
         if (unpillar != null && unpillarTick(p)) return true;
         if (fleeTicks > 0 && fleeFrom != null) {
@@ -738,12 +752,27 @@ public final class Bot {
         // A good player does not trade hits with a horde: two or three blocks up, they crowd under the pillar
         // and get hit from above where they cannot hit back.
         boolean horde = crowd >= 4 || crowd >= 3 && hp <= 14 || (nearlyDead || weak) && crowd >= 2;
-        if (!(t instanceof Creeper) && horde && startPillar(p)) {
+        boolean blazes = !p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.monster.Blaze.class, p.getBoundingBox().inflate(20), LivingEntity::isAlive).isEmpty();
+        if (!(t instanceof Creeper) && horde && !blazes && startPillar(p)) {
             session.event(String.format(Locale.ROOT, "%d monsters at once with health %.0f: pillared %d up out of their reach, "
                     + "I hit them from up here and heal before I come down.", crowd, hp, pillarHeight), true);
             return true;
         }
-        if (fleeRounds < 4 && !(t instanceof Creeper) && (nearlyDead || weak)) {
+        // Running from a blaze or a ghast does not help: they fly after it and keep shooting. Shield up and fight.
+        boolean flier = t instanceof net.minecraft.world.entity.monster.Blaze || t instanceof net.minecraft.world.entity.monster.Ghast;
+        // Low where running is no use (fliers, the Nether): wall in with blocks and eat.
+        boolean nether = p.serverLevel().dimension() == net.minecraft.world.level.Level.NETHER;
+        if (!(t instanceof Creeper) && hp <= 7 && (flier || blazes || nether) && canHeal(p) && tickCount - bunkerEnd > 200
+                && (bunker = Vanilla.Bunker.start(p)) != null) {
+            nav.stop(p);
+            fightTarget = null;
+            bunkerEnd = tickCount;
+            session.event(String.format(Locale.ROOT, "Health %.0f/20 next to a %s: walled myself in at %s to eat and heal.", hp, t.getName().getString(),
+                    Actions.fmt(p.blockPosition())), true);
+            return true;
+        }
+        if (flier && (nearlyDead || weak || hp <= 8) && meleeCrowd(p, 4) == 0 && Vanilla.takeCover(this, p)) return true;
+        if (fleeRounds < 4 && !(t instanceof Creeper) && !flier && (nearlyDead || weak)) {
             fleeRounds++;
             fleeFrom = t.position();
             fleeTicks = 60;
@@ -779,7 +808,9 @@ public final class Bot {
         double d = m.distanceTo(p);
         double sc = d;
         if (m instanceof Mob mob && mob.getTarget() == p) sc -= 3;
-        if (m instanceof net.minecraft.world.entity.monster.RangedAttackMob) sc -= 2;
+        if (Fight.shooter(m)) sc -= 2;
+        // Whatever is about to hit it in melee comes before a shooter far away.
+        else if (m instanceof Mob mob && mob.getTarget() == p && d < 4) sc -= 5;
         if (m instanceof Creeper && d < 7) sc -= 4;
         if (m.getHealth() <= 6) sc -= 2;
         return sc;
@@ -794,7 +825,7 @@ public final class Bot {
         int n = 0;
         for (Mob m : p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(r),
                 m -> m.isAlive() && m instanceof Enemy && m.getTarget() == p)) {
-            if (m instanceof Creeper || m instanceof net.minecraft.world.entity.monster.RangedAttackMob) continue;
+            if (m instanceof Creeper || Fight.shooter(m)) continue;
             if (!climbers && m instanceof net.minecraft.world.entity.monster.Spider) continue;
             if (m.distanceTo(p) <= r) n++;
         }
@@ -877,7 +908,7 @@ public final class Bot {
     }
 
     /** It heals while it waits: food 18 or more, or food to eat (rotten flesh counts when hurt). */
-    private static boolean canHeal(ServerPlayer p) {
+    static boolean canHeal(ServerPlayer p) {
         return p.getFoodData().getFoodLevel() >= 18 || Actions.Eat.bestFood(p, null, Actions.Eat.mayEatBad(p)) >= 0;
     }
 
@@ -939,6 +970,7 @@ public final class Bot {
         boolean jumps = Fight.headroom(p) && perchReady <= 12;
         if (inReach && (falling && strength >= 0.9f || p.onGround() && strength >= 0.95f && !jumps)) {
             if (Fight.blocking(p)) p.stopUsingItem();
+            Fight.noSweep(p, best);
             p.attack(best);
             p.swing(net.minecraft.world.InteractionHand.MAIN_HAND, true);
             perchReady = 0;
@@ -1034,7 +1066,7 @@ public final class Bot {
         double base = Math.atan2(az, ax);
         for (double turn : new double[]{0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8}) dirs.add(new double[]{Math.cos(base + turn), Math.sin(base + turn)});
         for (double[] d : dirs) {
-            if (!Fight.safeAhead(p, d[0], d[1], 3)) continue;
+            if (!Fight.safeAhead(p, d[0], d[1], 3) || Fight.lavaEdge(p, d[0], d[1], 3)) continue;
             Body.face(p, p.getX() + d[0], p.getZ() + d[1]);
             p.zza = 1;
             p.setSprinting(p.getFoodData().getFoodLevel() > 6);

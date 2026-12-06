@@ -60,6 +60,110 @@ final class Vanilla {
         }
     }
 
+    /** Standing in a fire block (blaze and ghast fireballs light the ground): step out of it first, before eating or fighting. */
+    static boolean escapeFire(ServerPlayer p) {
+        ServerLevel lvl = p.serverLevel();
+        BlockPos at = p.blockPosition();
+        if (!(lvl.getBlockState(at).getBlock() instanceof net.minecraft.world.level.block.BaseFireBlock)) return false;
+        double bestScore = -1;
+        double bx = 0, bz = 0;
+        for (int i = 0; i < 8; i++) {
+            double a = i * Math.PI / 4, dx = Math.cos(a), dz = Math.sin(a);
+            BlockPos to = BlockPos.containing(p.getX() + dx * 1.2, p.getY() + 0.05, p.getZ() + dz * 1.2);
+            if (lvl.getBlockState(to).getBlock() instanceof net.minecraft.world.level.block.BaseFireBlock) continue;
+            if (!Fight.safeAhead(p, dx, dz, 1.2)) continue;
+            double sc = Fight.lavaEdge(p, dx, dz, 1) ? 0.5 : 1;
+            if (sc > bestScore) {
+                bestScore = sc;
+                bx = dx;
+                bz = dz;
+            }
+        }
+        if (bestScore < 0) return false;
+        if (p.isUsingItem()) p.stopUsingItem();
+        Body.face(p, p.getX() + bx, p.getZ() + bz);
+        p.zza = 1;
+        p.setSprinting(false);
+        return true;
+    }
+
+    /**
+     * Lava right next to where it stands or walks (a fortress lava pocket, a cave pool): cover it with a cheap block
+     * like a player does before fighting there, so a knockback cannot push it in. One block every 6 ticks.
+     */
+    static boolean plugLava(Bot b, ServerPlayer p) {
+        if (b.tickCount % 3 != 0 || p.isUsingItem()) return false;
+        ServerLevel lvl = p.serverLevel();
+        BlockPos c = p.blockPosition();
+        BlockPos best = null;
+        double bd = 9;
+        for (BlockPos q : BlockPos.betweenClosed(c.offset(-2, -1, -2), c.offset(2, 0, 2))) {
+            if (!lvl.getFluidState(q).is(FluidTags.LAVA)) continue;
+            if (Body.eyeDist(p, q) > 4.4) continue;
+            double d = q.distSqr(c);
+            if (d < bd) {
+                bd = d;
+                best = q.immutable();
+            }
+        }
+        if (best == null) return false;
+        int slot = Inv.find(p, Inv.JUNK);
+        if (slot < 0) return false;
+        int held = p.getInventory().selected;
+        Inv.select(p, slot);
+        String err = Body.place(p, best);
+        if (err != null) {
+            Inv.select(p, held);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Low on health with blazes or ghasts shooting: walk to a nearby spot none of them can see (behind a wall or pillar)
+     * and heal there; their fireballs need a clear line. True while it is moving there or hiding.
+     */
+    static boolean takeCover(Bot b, ServerPlayer p) {
+        ServerLevel lvl = p.serverLevel();
+        var fliers = lvl.getEntitiesOfClass(net.minecraft.world.entity.Mob.class, p.getBoundingBox().inflate(32),
+                m -> m.isAlive() && (m instanceof net.minecraft.world.entity.monster.Blaze || m instanceof net.minecraft.world.entity.monster.Ghast));
+        if (fliers.isEmpty()) return false;
+        if (hidden(lvl, p, p.getEyePosition(), fliers)) {
+            b.nav.stop(p);
+            Fight.guard(b, p, true);
+            return true;
+        }
+        if (b.nav.state() == Nav.St.WORKING) {
+            b.nav.tick(p);
+            return true;
+        }
+        World w = new World(lvl);
+        BlockPos c = p.blockPosition(), best = null;
+        double bd = Double.MAX_VALUE;
+        for (BlockPos q : BlockPos.betweenClosed(c.offset(-10, -3, -10), c.offset(10, 3, 10))) {
+            if (!w.floor(q.getX(), q.getY() - 1, q.getZ()) || !w.passable(q.getX(), q.getY(), q.getZ()) || !w.passable(q.getX(), q.getY() + 1, q.getZ())) continue;
+            if (!lvl.getFluidState(q).isEmpty() || !lvl.getFluidState(q.below()).isEmpty()) continue;
+            double d = q.distSqr(c);
+            if (d >= bd) continue;
+            if (!hidden(lvl, p, new Vec3(q.getX() + 0.5, q.getY() + 1.62, q.getZ() + 0.5), fliers)) continue;
+            bd = d;
+            best = q.immutable();
+        }
+        if (best == null) return false;
+        b.nav.go(PathSearch.near(best.getX() + 0.5, best.getY(), best.getZ() + 0.5, 0.5), false);
+        b.nav.tick(p);
+        return true;
+    }
+
+    private static boolean hidden(ServerLevel lvl, ServerPlayer p, Vec3 eye, List<net.minecraft.world.entity.Mob> from) {
+        for (var m : from) {
+            var hit = lvl.clip(new net.minecraft.world.level.ClipContext(m.getEyePosition(), eye,
+                    net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, p));
+            if (hit.getType() == net.minecraft.world.phys.HitResult.Type.MISS) return false;
+        }
+        return true;
+    }
+
     /** A ghast fireball flying at it within reach: punch it back, the way players do. True while it handles one. */
     static boolean deflectFireball(ServerPlayer p) {
         for (var f : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.projectile.LargeFireball.class, p.getBoundingBox().inflate(6))) {
@@ -84,12 +188,12 @@ final class Vanilla {
                 pearls = Inv.count(p, st -> st.is(Items.ENDER_PEARL)), eyes = Inv.count(p, st -> st.is(Items.ENDER_EYE));
         var dim = p.serverLevel().dimension();
         boolean nether = dim == net.minecraft.world.level.Level.NETHER, end = dim == net.minecraft.world.level.Level.END;
-        if (end) return "kill the Ender Dragon: first shoot the end crystals on top of the obsidian towers with a bow, then hit the dragon when it lands on the portal";
+        if (end) return "kill the Ender Dragon with the fight_dragon tool (bow, 64+ arrows, armor, food, blocks)";
         int eyePower = eyes + Math.min(pearls, rods * 2 + powder);
         if (eyePower >= 12) {
             if (nether) return "go back to the Overworld (use_portal) and look for the stronghold";
             if (eyes < 12) return "craft blaze powder from blaze rods, then 12 eyes of ender (1 pearl + 1 powder each)";
-            return "find the stronghold: throw an eye of ender (use_item ender_eye) and walk the way it flies, again until it goes down into the ground";
+            return "find the stronghold and open the End portal with the find_stronghold tool";
         }
         if (!nether) {
             boolean portal = false;
@@ -101,8 +205,8 @@ final class Vanilla {
             if (portal) return "go to the Nether: use_portal (write the portal coordinates in your notes first)";
             return "make a Nether portal with the nether_portal tool (needs a water bucket, a diamond pickaxe, flint and steel and lava nearby)";
         }
-        if (rods * 2 + powder < 12 - eyes) return "find a Nether fortress (dark red nether brick walls) and kill blazes there for " + Math.max(1, (13 - eyes - powder) / 2) + " blaze rods; carry food, a bow and fire resistance if you can";
-        return "get " + (12 - eyes - pearls) + " more ender pearls: kill endermen (warped forest has many) or barter gold ingots with piglins; wear gold armor so piglins stay calm";
+        if (rods * 2 + powder < 12 - eyes) return "find a Nether fortress (explore looking_for fortress), then the blaze_rods tool there for " + Math.max(1, (13 - eyes - powder) / 2) + " blaze rods; carry food, a bow and fire resistance if you can";
+        return "get " + (12 - eyes - pearls) + " more ender pearls: kill endermen (warped forest has many) or the barter tool (gold ingots to piglins, wear a gold piece)";
     }
 
     /** Picks a spot and returns the build steps plus the lighting, as one sequence. */
@@ -495,6 +599,827 @@ final class Vanilla {
                 }
             }
             return best;
+        }
+    }
+
+    /**
+     * Blaze rods the way players get them: finds the fortress's blaze spawner (all fortress spawners are blaze ones),
+     * waits near it so it spawns blazes, and kills them until it has enough rods.
+     */
+    static final class BlazeRods extends Action {
+        private final int want;
+        private BlockPos spawner;
+        private Action sub;
+        private int idle;
+        private boolean near;
+
+        BlazeRods(int want) {
+            super("blaze_rods");
+            this.want = want;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            int have = Inv.count(p, st -> st.is(Items.BLAZE_ROD));
+            if (have >= want) {
+                ok("have " + have + " blaze rods");
+                return;
+            }
+            if (lvl.dimension() != net.minecraft.world.level.Level.NETHER) {
+                fail("blazes live in Nether fortresses, go to the Nether first");
+                return;
+            }
+            if (sub != null) {
+                sub.ticks++;
+                sub.tick(b, p);
+                status = (sub.status.isEmpty() ? sub.kind : sub.status) + ", " + have + "/" + want + " rods";
+                if (!sub.done()) return;
+                sub.cleanup(b, p);
+                sub = null;
+                return;
+            }
+            // Rods on the ground first, before they burn or despawn.
+            var rods = lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(20),
+                    e -> e.isAlive() && e.getItem().is(Items.BLAZE_ROD) && !lvl.getFluidState(e.blockPosition()).is(FluidTags.LAVA));
+            if (!rods.isEmpty()) {
+                var it = rods.get(0);
+                status = "picking up a blaze rod, " + have + "/" + want;
+                if (b.nav.state() != Nav.St.WORKING || ticks % 40 == 0) b.nav.go(PathSearch.near(it.getX(), it.getY(), it.getZ(), 0.8), true);
+                if (b.nav.tick(p) == Nav.St.FAILED) it.setPickUpDelay(32767);
+                return;
+            }
+            var blaze = lvl.getEntitiesOfClass(net.minecraft.world.entity.monster.Blaze.class, p.getBoundingBox().inflate(24), e -> e.isAlive());
+            if (!blaze.isEmpty()) {
+                idle = 0;
+                sub = new Actions.Attack(e -> e instanceof net.minecraft.world.entity.monster.Blaze, "blaze", blaze.size(), null);
+                return;
+            }
+            if (spawner == null || !lvl.getBlockState(spawner).is(Blocks.SPAWNER)) {
+                spawner = findSpawner(lvl, p.blockPosition());
+                if (spawner == null) {
+                    fail("no blaze spawner in view (within 128 blocks). Walk along the fortress bridges and halls (explore looking_for fortress, then explore around it) and try again");
+                    return;
+                }
+            }
+            // Close enough to keep the spawner going (16 blocks), with it in sight so the blazes come into reach.
+            if (!(near && Math.sqrt(spawner.distSqr(p.blockPosition())) <= 14) && (Math.sqrt(spawner.distSqr(p.blockPosition())) > 7 || !seesBlock(p, spawner))) {
+                status = "going to the blaze spawner at " + Actions.fmt(spawner) + ", " + have + "/" + want + " rods";
+                if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.near(spawner.getX() + 0.5, spawner.getY(), spawner.getZ() + 0.5, 5), true);
+                Nav.St st = b.nav.tick(p);
+                if (st == Nav.St.FAILED) {
+                    // The spawner keeps spawning while a player is within 16 blocks: no way closer, wait here.
+                    if (Math.sqrt(spawner.distSqr(p.blockPosition())) <= 14) near = true;
+                    else fail("could not get to the blaze spawner at " + Actions.fmt(spawner) + " (" + b.nav.error + ")");
+                    return;
+                }
+                if (st != Nav.St.ARRIVED) return;
+                b.nav.stop(p);
+            }
+            status = "waiting for blazes at the spawner " + Actions.fmt(spawner) + ", " + have + "/" + want + " rods";
+            Body.lookAt(p, Vec3.atCenterOf(spawner));
+            if (++idle > 20 * 120) fail("waited 2 minutes at the spawner and no blaze came (" + have + " rods). Light levels or a block over the spawner can stop it");
+        }
+
+        @Override
+        boolean watched() {
+            return false;
+        }
+
+        static boolean seesBlock(ServerPlayer p, BlockPos pos) {
+            var hit = p.serverLevel().clip(new net.minecraft.world.level.ClipContext(p.getEyePosition(), Vec3.atCenterOf(pos),
+                    net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, p));
+            return hit.getType() == net.minecraft.world.phys.HitResult.Type.MISS || hit.getBlockPos().equals(pos);
+        }
+
+        private static BlockPos findSpawner(ServerLevel lvl, BlockPos c) {
+            BlockPos best = null;
+            double bd = Double.MAX_VALUE;
+            for (int cx = (c.getX() >> 4) - 8; cx <= (c.getX() >> 4) + 8; cx++) {
+                for (int cz = (c.getZ() >> 4) - 8; cz <= (c.getZ() >> 4) + 8; cz++) {
+                    if (!lvl.hasChunk(cx, cz)) continue;
+                    for (var be : lvl.getChunk(cx, cz).getBlockEntities().values()) {
+                        if (!(be instanceof net.minecraft.world.level.block.entity.SpawnerBlockEntity)) continue;
+                        double d = be.getBlockPos().distSqr(c);
+                        if (d < bd) {
+                            bd = d;
+                            best = be.getBlockPos().immutable();
+                        }
+                    }
+                }
+            }
+            return best;
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (sub != null) sub.cleanup(b, p);
+            b.nav.stop(p);
+        }
+    }
+
+    static final Predicate<ItemStack> EYE = st -> st.is(Items.ENDER_EYE);
+
+    /**
+     * Finds the stronghold like a speedrunner: throws an eye of ender and reads which way it flies, walks sideways and
+     * throws again, walks to where the two lines cross, throws once more there; when an eye dives down the stronghold is
+     * under it, so it digs a staircase down until it sees the portal room, then puts eyes in the empty frames.
+     */
+    static final class Stronghold extends Action {
+        private enum P { THROW, WATCH, PICKUP, SIDESTEP, TRAVEL, DIG, ROOM, FILL, DONE }
+        private P phase = P.THROW;
+        private net.minecraft.world.entity.projectile.EyeOfEnder eye;
+        private Vec3 eyeStart, throwAt;
+        private final List<Vec3[]> lines = new ArrayList<>();
+        private Vec3 target;
+        private int wait, throwsLeft = 10, digFails;
+        private BlockPos frame;
+        private Action sub;
+        private final List<String> log = new ArrayList<>();
+
+        Stronghold() {
+            super("find_stronghold");
+        }
+
+        @Override
+        boolean watched() {
+            return phase != P.TRAVEL && phase != P.DIG;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            if (lvl.dimension() != net.minecraft.world.level.Level.OVERWORLD) {
+                fail("strongholds are in the Overworld");
+                return;
+            }
+            if (sub != null) {
+                sub.ticks++;
+                sub.tick(b, p);
+                status = phase.name().toLowerCase() + ", " + sub.status;
+                if (!sub.done()) return;
+                sub.cleanup(b, p);
+                Action s = sub;
+                sub = null;
+                after(b, p, s);
+                return;
+            }
+            switch (phase) {
+                case THROW -> {
+                    // A portal room in sight beats any eye.
+                    BlockPos f = findFrame(lvl, p.blockPosition(), 40);
+                    if (f != null) {
+                        frame = f;
+                        phase = P.ROOM;
+                        return;
+                    }
+                    if (Inv.count(p, EYE) == 0) {
+                        fail("no eyes of ender left to throw. " + String.join("; ", log));
+                        return;
+                    }
+                    if (throwsLeft-- <= 0) {
+                        fail("threw 10 eyes and still did not find it. " + String.join("; ", log));
+                        return;
+                    }
+                    Inv.hold(p, EYE);
+                    Body.lookAt(p, p.getEyePosition().add(0, 0.2, 1));
+                    p.gameMode.useItem(p, lvl, p.getMainHandItem(), InteractionHand.MAIN_HAND);
+                    eye = null;
+                    throwAt = p.position();
+                    wait = 0;
+                    phase = P.WATCH;
+                    status = "threw an eye of ender";
+                }
+                case WATCH -> {
+                    if (eye == null) {
+                        var l = lvl.getEntitiesOfClass(net.minecraft.world.entity.projectile.EyeOfEnder.class, p.getBoundingBox().inflate(4));
+                        if (l.isEmpty()) {
+                            if (++wait > 10) {
+                                fail("the eye did not fly (no stronghold in this world?)");
+                            }
+                            return;
+                        }
+                        eye = l.get(0);
+                        eyeStart = eye.position();
+                        wait = 0;
+                        return;
+                    }
+                    wait++;
+                    Body.lookAt(p, eye.position());
+                    if (wait < 12 && eye.isAlive()) return;
+                    Vec3 d = eye.position().subtract(eyeStart);
+                    double h = Math.hypot(d.x, d.z);
+                    if (h < 0.3) {
+                        phase = P.THROW;
+                        return;
+                    }
+                    Vec3 dir = new Vec3(d.x / h, 0, d.z / h);
+                    // Within about 12 blocks the eye stops climbing and sinks: the stronghold is right here.
+                    boolean down = d.y < -0.05;
+                    log.add(String.format(java.util.Locale.ROOT, "eye from %s flew %s%s", Actions.fmt(BlockPos.containing(throwAt)), compass(dir), down ? " and down" : ""));
+                    phase = P.PICKUP;
+                    wait = 0;
+                    if (down) {
+                        target = throwAt.add(dir.scale(6));
+                        lines.clear();
+                        next = P.DIG;
+                        return;
+                    }
+                    lines.add(new Vec3[]{throwAt, dir});
+                    if (lines.size() >= 2) {
+                        Vec3 c = cross(lines.get(lines.size() - 2), lines.get(lines.size() - 1));
+                        if (c != null) {
+                            target = c;
+                            log.add("lines cross near " + Actions.fmt(BlockPos.containing(c)));
+                            next = P.TRAVEL;
+                            return;
+                        }
+                    }
+                    next = P.SIDESTEP;
+                }
+                case PICKUP -> {
+                    // The eye drops as an item about 4 seconds after the throw, 4 times in 5.
+                    if (++wait < 70) return;
+                    var items = lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(16),
+                            e -> e.getItem().is(Items.ENDER_EYE));
+                    if (!items.isEmpty() && wait < 260) {
+                        var it = items.get(0);
+                        if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.near(it.getX(), it.getY(), it.getZ(), 0.8), true);
+                        Nav.St st = b.nav.tick(p);
+                        if (st != Nav.St.ARRIVED && st != Nav.St.FAILED) return;
+                        b.nav.stop(p);
+                        if (st == Nav.St.ARRIVED && it.isAlive()) return;
+                    }
+                    phase = next;
+                    wait = 0;
+                    if (phase == P.SIDESTEP) {
+                        Vec3[] last = lines.get(lines.size() - 1);
+                        Vec3 side = new Vec3(-last[1].z, 0, last[1].x);
+                        Vec3 to = p.position().add(side.scale(48)).add(last[1].scale(16));
+                        sub = new Actions.GoTo(to, null, 4, true);
+                    } else if (phase == P.TRAVEL) {
+                        sub = leg(p);
+                    } else if (phase == P.DIG) {
+                        sub = dig(p);
+                    }
+                }
+                default -> {}
+                case ROOM -> {
+                    status = "going to the end portal at " + Actions.fmt(frame);
+                    sub = new Actions.GoTo(Vec3.atCenterOf(frame).add(0, 1, 0), null, 3.5);
+                }
+                case FILL -> {
+                    BlockPos empty = null;
+                    for (BlockPos q : BlockPos.betweenClosed(frame.offset(-6, -2, -6), frame.offset(6, 2, 6))) {
+                        BlockState st = lvl.getBlockState(q);
+                        if (st.is(Blocks.END_PORTAL_FRAME) && !st.getValue(net.minecraft.world.level.block.EndPortalFrameBlock.HAS_EYE)) {
+                            if (empty == null || q.distSqr(p.blockPosition()) < empty.distSqr(p.blockPosition())) empty = q.immutable();
+                        }
+                    }
+                    BlockPos portal = null;
+                    for (BlockPos q : BlockPos.betweenClosed(frame.offset(-6, -2, -6), frame.offset(6, 2, 6))) {
+                        if (lvl.getBlockState(q).is(Blocks.END_PORTAL)) {
+                            portal = q.immutable();
+                            break;
+                        }
+                    }
+                    if (portal != null) {
+                        ok("the End portal is open at " + Actions.fmt(portal) + ". Get ready (armor, food, bow with many arrows, blocks to climb, a bed is NOT for sleeping there), "
+                                + "note it in set_notes, then use_portal with end true. " + String.join("; ", log));
+                        return;
+                    }
+                    if (empty == null) {
+                        fail("every frame has an eye but no portal opened");
+                        return;
+                    }
+                    if (Inv.count(p, EYE) == 0) {
+                        int n = 0;
+                        for (BlockPos q : BlockPos.betweenClosed(frame.offset(-6, -2, -6), frame.offset(6, 2, 6)))
+                            if (lvl.getBlockState(q).is(Blocks.END_PORTAL_FRAME) && !lvl.getBlockState(q).getValue(net.minecraft.world.level.block.EndPortalFrameBlock.HAS_EYE)) n++;
+                        fail("found the portal room at " + Actions.fmt(frame) + " but " + n + " frames still need an eye and I have none. Craft more (ender pearl + blaze powder) and come back");
+                        return;
+                    }
+                    final BlockPos e = empty;
+                    sub = new Actions.UseBlock(e, EYE);
+                }
+            }
+        }
+
+        private P next = P.THROW;
+
+        /** What to do after a step ends. */
+        private void after(Bot b, ServerPlayer p, Action s) {
+            switch (phase) {
+                case SIDESTEP -> phase = P.THROW;
+                case TRAVEL -> {
+                    if (s.failed && ++digFails > 4) {
+                        fail("could not walk to the stronghold area: " + s.result());
+                        return;
+                    }
+                    if (Math.hypot(target.x - p.getX(), target.z - p.getZ()) > 24) sub = leg(p);
+                    else {
+                        lines.clear();
+                        phase = P.THROW;
+                    }
+                }
+                case DIG -> {
+                    BlockPos f = findFrame(p.serverLevel(), p.blockPosition(), 40);
+                    if (f != null) {
+                        frame = f;
+                        phase = P.ROOM;
+                        return;
+                    }
+                    if (s.failed && ++digFails > 4) {
+                        fail("could not dig down to the stronghold: " + s.result());
+                        return;
+                    }
+                    if (p.getY() > 0 && !s.failed) sub = dig(p);
+                    else {
+                        lines.clear();
+                        phase = P.THROW;
+                    }
+                }
+                case ROOM -> phase = s.failed ? P.ROOM : P.FILL;
+                case FILL -> {}
+                default -> {}
+            }
+            if (phase == P.ROOM && s.failed && ++digFails > 6) fail("could not reach the portal room: " + s.result());
+        }
+
+        /** Next walk toward the target, at most 96 blocks at a time. */
+        private Action leg(ServerPlayer p) {
+            Vec3 d = target.subtract(p.position());
+            double h = Math.hypot(d.x, d.z);
+            Vec3 to = h <= 96 ? target : p.position().add(d.x / h * 96, 0, d.z / h * 96);
+            return new Actions.GoTo(to, null, 6, true);
+        }
+
+        /** Down 16 blocks at a time near the target, in a staircase. */
+        private Action dig(ServerPlayer p) {
+            double y = Math.max(p.getY() - 16, -40);
+            return new Actions.GoTo(new Vec3(target.x, y, target.z), null, 4);
+        }
+
+        static Vec3 cross(Vec3[] a, Vec3[] b) {
+            double det = a[1].x * b[1].z - a[1].z * b[1].x;
+            if (Math.abs(det) < 0.08) return null;
+            double dx = b[0].x - a[0].x, dz = b[0].z - a[0].z;
+            double t = (dx * b[1].z - dz * b[1].x) / det;
+            if (t < 0) return null;
+            return a[0].add(a[1].scale(t));
+        }
+
+        static String compass(Vec3 d) {
+            String[] n = {"east", "southeast", "south", "southwest", "west", "northwest", "north", "northeast"};
+            double a = Math.toDegrees(Math.atan2(d.z, d.x));
+            return n[(int) Math.floorMod(Math.round(a / 45), 8)];
+        }
+
+        static BlockPos findFrame(ServerLevel lvl, BlockPos c, int r) {
+            for (int cx = (c.getX() - r) >> 4; cx <= (c.getX() + r) >> 4; cx++) {
+                for (int cz = (c.getZ() - r) >> 4; cz <= (c.getZ() + r) >> 4; cz++) {
+                    if (!lvl.hasChunk(cx, cz)) continue;
+                    var ch = lvl.getChunk(cx, cz);
+                    var secs = ch.getSections();
+                    for (int i = 0; i < secs.length; i++) {
+                        var sec = secs[i];
+                        if (sec.hasOnlyAir() || !sec.maybeHas(st -> st.is(Blocks.END_PORTAL_FRAME))) continue;
+                        int by = lvl.getSectionYFromSectionIndex(i) << 4;
+                        for (int x = 0; x < 16; x++)
+                            for (int y = 0; y < 16; y++)
+                                for (int z = 0; z < 16; z++)
+                                    if (sec.getBlockState(x, y, z).is(Blocks.END_PORTAL_FRAME)) return new BlockPos((cx << 4) + x, by + y, (cz << 4) + z);
+                    }
+                }
+            }
+            return null;
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (sub != null) sub.cleanup(b, p);
+            b.nav.stop(p);
+        }
+    }
+
+    /**
+     * The Ender Dragon fight, the way players do it: shoot every end crystal with the bow (for a caged one it pillars up
+     * beside the tower, breaks the bars on its side, comes back down and shoots from out on the ground), then hit the
+     * dragon's head while it sits on the portal and shoot it while it flies. Steps out of dragon breath.
+     */
+    static final class Dragon extends Action {
+        private Action sub;
+        private net.minecraft.world.entity.boss.enderdragon.EndCrystal crystal;
+        private int aimTicks, shots, idle;
+        private final Set<java.util.UUID> skipped = new HashSet<>();
+        private final List<String> log = new ArrayList<>();
+        private String step = "";
+
+        Dragon() {
+            super("fight_dragon");
+        }
+
+        @Override
+        boolean watched() {
+            return false;
+        }
+
+        @Override
+        boolean interruptible() {
+            return true;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            if (lvl.dimension() != net.minecraft.world.level.Level.END) {
+                fail("the dragon is in the End: open the End portal in a stronghold (find_stronghold) and use_portal with end true");
+                return;
+            }
+            var dragons = lvl.getDragons();
+            var dragon = dragons.isEmpty() ? null : dragons.get(0);
+            if (dragon == null || !dragon.isAlive()) {
+                ok("the Ender Dragon is dead! The exit portal in the middle of the island (0 ~ 0) takes you home. " + String.join("; ", log));
+                return;
+            }
+            if (breath(b, p)) return;
+            if (sub != null) {
+                sub.ticks++;
+                sub.tick(b, p);
+                status = step + ", " + sub.status;
+                if (!sub.done()) return;
+                sub.cleanup(b, p);
+                if (sub.failed) log.add(step + " failed: " + sub.result());
+                sub = null;
+                return;
+            }
+            // On the obsidian platform out in the void at first: cross to the island.
+            if (Math.hypot(p.getX(), p.getZ()) > 70) {
+                step = "going to the island";
+                sub = new Actions.GoTo(new Vec3(0, 64, 0), null, 40, true);
+                return;
+            }
+            List<net.minecraft.world.entity.boss.enderdragon.EndCrystal> crystals = lvl.getEntitiesOfClass(
+                    net.minecraft.world.entity.boss.enderdragon.EndCrystal.class, new net.minecraft.world.phys.AABB(-120, 0, -120, 120, 256, 120),
+                    e -> e.isAlive() && e.showsBottom() && !skipped.contains(e.getUUID()));
+            if (!crystals.isEmpty() && Fight.bowSlot(p) < 0) {
+                fail(crystals.size() + " end crystals still heal the dragon and I have no bow with arrows. Bring a bow and 64 arrows");
+                return;
+            }
+            if (crystal == null || !crystal.isAlive()) {
+                crystal = null;
+                crystals.sort(java.util.Comparator.comparingDouble(e -> e.distanceToSqr(p)));
+                for (var c : crystals) {
+                    crystal = c;
+                    break;
+                }
+                aimTicks = 0;
+                shots = 0;
+            }
+            if (crystal != null) {
+                shootCrystal(b, p);
+                return;
+            }
+            fightDragon(b, p, dragon);
+        }
+
+        private void shootCrystal(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            Vec3 c = crystal.position().add(0, 1.0, 0);
+            boolean caged = false;
+            for (BlockPos q : BlockPos.betweenClosed(crystal.blockPosition().offset(-2, -1, -2), crystal.blockPosition().offset(2, 3, 2)))
+                if (lvl.getBlockState(q).is(Blocks.IRON_BARS)) caged = true;
+            boolean clear = clearShot(p, c);
+            double h = Math.hypot(c.x - p.getX(), c.z - p.getZ());
+            if (!clear || h > 48 || h < 6) {
+                if (caged && !clear) {
+                    // Open the cage on the side facing the middle of the island, then shoot from out there.
+                    step = "opening the cage of the crystal at " + Actions.fmt(crystal.blockPosition());
+                    sub = cage(p, crystal.blockPosition());
+                    if (sub == null) {
+                        skipped.add(crystal.getUUID());
+                        log.add("could not open the cage at " + Actions.fmt(crystal.blockPosition()));
+                        crystal = null;
+                    }
+                    return;
+                }
+                step = "finding a clear shot at the crystal at " + Actions.fmt(crystal.blockPosition());
+                Vec3 spot = shotSpot(p, c);
+                if (spot == null || ++shots > 6) {
+                    skipped.add(crystal.getUUID());
+                    log.add("no clear shot at the crystal at " + Actions.fmt(crystal.blockPosition()));
+                    crystal = null;
+                    return;
+                }
+                sub = new Actions.GoTo(spot, null, 2.5, true);
+                return;
+            }
+            b.nav.stop(p);
+            status = "shooting the end crystal at " + Actions.fmt(crystal.blockPosition());
+            if (!(p.getMainHandItem().getItem() instanceof net.minecraft.world.item.BowItem)) {
+                if (p.isUsingItem()) p.stopUsingItem();
+                Inv.select(p, Fight.bowSlot(p));
+            }
+            float[] aim = Fight.aimAt(p, c);
+            if (aim == null) {
+                Body.lookAt(p, c);
+                return;
+            }
+            Body.setRot(p, aim[0], aim[1]);
+            if (!p.isUsingItem()) {
+                p.gameMode.useItem(p, lvl, p.getMainHandItem(), InteractionHand.MAIN_HAND);
+                b.combatUsing = true;
+            } else if (p.getTicksUsingItem() >= 22) {
+                p.releaseUsingItem();
+                if (++aimTicks > 12) {
+                    skipped.add(crystal.getUUID());
+                    log.add("12 arrows missed the crystal at " + Actions.fmt(crystal.blockPosition()));
+                    crystal = null;
+                }
+            }
+        }
+
+        /** Nothing solid between the eye and the point. */
+        private static boolean clearShot(ServerPlayer p, Vec3 t) {
+            return clearFrom(p, p.getEyePosition(), t);
+        }
+
+        private static boolean clearFrom(ServerPlayer p, Vec3 eye, Vec3 t) {
+            var hit = p.serverLevel().clip(new net.minecraft.world.level.ClipContext(eye, t,
+                    net.minecraft.world.level.ClipContext.Block.COLLIDER, net.minecraft.world.level.ClipContext.Fluid.NONE, p));
+            return hit.getType() == net.minecraft.world.phys.HitResult.Type.MISS;
+        }
+
+        /** Ground 20 to 40 blocks from the crystal's tower with a clear line to it, nearest to the bot. */
+        private static Vec3 shotSpot(ServerPlayer p, Vec3 c) {
+            ServerLevel lvl = p.serverLevel();
+            Vec3 best = null;
+            double bd = Double.MAX_VALUE;
+            for (int r = 20; r <= 40; r += 10) {
+                for (int i = 0; i < 24; i++) {
+                    double a = i * Math.PI / 12;
+                    int x = (int) Math.floor(c.x + Math.cos(a) * r), z = (int) Math.floor(c.z + Math.sin(a) * r);
+                    if (!lvl.hasChunk(x >> 4, z >> 4)) continue;
+                    int y = lvl.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+                    if (y <= lvl.getMinBuildHeight() + 1) continue;
+                    if (!lvl.getBlockState(new BlockPos(x, y - 1, z)).is(Blocks.END_STONE)) continue;
+                    Vec3 eye = new Vec3(x + 0.5, y + 1.62, z + 0.5);
+                    if (!clearFrom(p, eye, c)) continue;
+                    double d = eye.distanceToSqr(p.position());
+                    if (d < bd) {
+                        bd = d;
+                        best = new Vec3(x + 0.5, y, z + 0.5);
+                    }
+                }
+            }
+            return best;
+        }
+
+        /** Pillar up beside the tower to the crystal's height, break the bars facing the island's middle, come back down. */
+        private Action cage(ServerPlayer p, BlockPos cr) {
+            ServerLevel lvl = p.serverLevel();
+            // The tower top is under the crystal; its side facing the middle.
+            Vec3 in = new Vec3(-cr.getX(), 0, -cr.getZ()).normalize();
+            Direction face = Direction.getNearest(in.x, 0, in.z);
+            List<BlockPos> bars = new ArrayList<>();
+            for (BlockPos q : BlockPos.betweenClosed(cr.offset(-2, -1, -2), cr.offset(2, 3, 2))) {
+                if (!lvl.getBlockState(q).is(Blocks.IRON_BARS)) continue;
+                // Bars on the side facing the middle.
+                int along = (q.getX() - cr.getX()) * face.getStepX() + (q.getZ() - cr.getZ()) * face.getStepZ();
+                if (along >= 1) bars.add(q.immutable());
+            }
+            if (bars.isEmpty()) return null;
+            bars.sort(java.util.Comparator.comparingInt(BlockPos::getY));
+            Plans.Seq s = new Plans.Seq("open_cage", "opened the cage at " + Actions.fmt(cr));
+            for (BlockPos q : bars) s.step("bars", new Actions.BreakAt(q), true);
+            return s;
+        }
+
+        private void fightDragon(Bot b, ServerPlayer p, net.minecraft.world.entity.boss.enderdragon.EnderDragon dragon) {
+            ServerLevel lvl = p.serverLevel();
+            boolean sitting = dragon.getPhaseManager().getCurrentPhase().isSitting();
+            BlockPos portal = lvl.getHeightmapPos(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, BlockPos.ZERO);
+            if (sitting) {
+                var head = dragon.head;
+                double d = p.getEyePosition().distanceTo(head.position());
+                status = "hitting the dragon's head while it sits on the portal, dragon health " + (int) dragon.getHealth();
+                if (d > 3.5) {
+                    if (b.nav.state() != Nav.St.WORKING || idle++ % 20 == 0) b.nav.go(PathSearch.near(head.getX(), head.getY() - 1, head.getZ(), 2.2), true);
+                    b.nav.tick(p);
+                    return;
+                }
+                b.nav.stop(p);
+                Fight.holdWeapon(p);
+                Body.lookAt(p, head.position());
+                if (p.getAttackStrengthScale(0.5f) >= 0.95f) {
+                    p.attack(head);
+                    p.swing(InteractionHand.MAIN_HAND);
+                }
+                return;
+            }
+            // Flying: shoot it when in range, stay near the portal so it is close when it lands.
+            double toPortal = Math.hypot(p.getX() - portal.getX(), p.getZ() - portal.getZ());
+            if (toPortal > 14) {
+                if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.nearXZ(portal.getX() + 8, portal.getZ(), 4), true);
+                b.nav.tick(p);
+                status = "going back near the portal, dragon health " + (int) dragon.getHealth();
+                return;
+            }
+            b.nav.stop(p);
+            status = "shooting the flying dragon, health " + (int) dragon.getHealth();
+            if (Fight.bowSlot(p) < 0 || dragon.distanceTo(p) > 48) {
+                Body.lookAt(p, dragon.position());
+                return;
+            }
+            if (!(p.getMainHandItem().getItem() instanceof net.minecraft.world.item.BowItem)) {
+                if (p.isUsingItem()) p.stopUsingItem();
+                Inv.select(p, Fight.bowSlot(p));
+            }
+            float[] aim = Fight.aim(p, dragon);
+            if (aim != null) Body.setRot(p, aim[0], aim[1]);
+            if (!p.isUsingItem()) {
+                p.gameMode.useItem(p, lvl, p.getMainHandItem(), InteractionHand.MAIN_HAND);
+                b.combatUsing = true;
+            } else if (p.getTicksUsingItem() >= 20 && aim != null && clearShot(p, dragon.position())) {
+                p.releaseUsingItem();
+            }
+        }
+
+        /** In a cloud of dragon breath: walk out of it. */
+        private boolean breath(Bot b, ServerPlayer p) {
+            for (var cloud : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.AreaEffectCloud.class, p.getBoundingBox().inflate(6))) {
+                double r = cloud.getRadius() + 1.0;
+                double dx = p.getX() - cloud.getX(), dz = p.getZ() - cloud.getZ();
+                if (dx * dx + dz * dz > r * r || Math.abs(p.getY() - cloud.getY()) > 3) continue;
+                if (p.isUsingItem()) p.stopUsingItem();
+                double l = Math.max(0.01, Math.hypot(dx, dz));
+                if (!Fight.safeAhead(p, dx / l, dz / l, 2)) continue;
+                b.nav.stop(p);
+                Body.face(p, p.getX() + dx, p.getZ() + dz);
+                p.zza = 1;
+                p.setSprinting(true);
+                status = "getting out of the dragon's breath";
+                return true;
+            }
+            return false;
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            if (sub != null) sub.cleanup(b, p);
+            if (p.isUsingItem()) p.stopUsingItem();
+            b.nav.stop(p);
+        }
+    }
+
+    /**
+     * Piglin bartering: with a gold armor piece on, walks up to an adult piglin and tosses it one gold ingot, waits while
+     * it looks the ingot over (6 seconds) and picks up what it throws back. Ender pearls come about 1 in 20.
+     */
+    static final class Barter extends Action {
+        private final int ingots;
+        private int given, wait;
+        private net.minecraft.world.entity.monster.piglin.Piglin piglin;
+        private final java.util.Map<String, Integer> got = new java.util.LinkedHashMap<>();
+        private int before = -1;
+
+        Barter(int ingots) {
+            super("barter");
+            this.ingots = ingots;
+        }
+
+        @Override
+        boolean watched() {
+            return false;
+        }
+
+        @Override
+        void tick(Bot b, ServerPlayer p) {
+            ServerLevel lvl = p.serverLevel();
+            if (before < 0) before = Inv.count(p, st -> st.is(Items.ENDER_PEARL));
+            boolean gold = false;
+            for (ItemStack a : p.getArmorSlots()) if (a.getItem() instanceof net.minecraft.world.item.ArmorItem ai && ai.getMaterial() == net.minecraft.world.item.ArmorMaterials.GOLD) gold = true;
+            if (!gold) {
+                fail("wear a gold armor piece first (gold boots: 4 ingots), or the piglins attack you");
+                return;
+            }
+            if (wait > 0) {
+                // Pick up what it threw.
+                wait--;
+                var drops = lvl.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity.class, p.getBoundingBox().inflate(8),
+                        e -> e.isAlive() && !e.getItem().is(Items.GOLD_INGOT) && e.tickCount < 400);
+                if (!drops.isEmpty() && wait < 100) {
+                    var it = drops.get(0);
+                    if (b.nav.state() != Nav.St.WORKING) b.nav.go(PathSearch.near(it.getX(), it.getY(), it.getZ(), 0.8), true);
+                    b.nav.tick(p);
+                } else if (piglin != null) {
+                    Body.lookAt(p, piglin);
+                }
+                return;
+            }
+            int pearls = Inv.count(p, st -> st.is(Items.ENDER_PEARL)) - before;
+            if (given >= ingots || Inv.count(p, st -> st.is(Items.GOLD_INGOT)) == 0) {
+                ok("bartered " + given + " gold ingots, got " + pearls + " ender pearls" + (given < ingots ? " (out of gold)" : ""));
+                return;
+            }
+            if (piglin == null || !piglin.isAlive() || piglin.distanceTo(p) > 32) {
+                piglin = null;
+                for (var pg : lvl.getEntitiesOfClass(net.minecraft.world.entity.monster.piglin.Piglin.class, p.getBoundingBox().inflate(32),
+                        e -> e.isAlive() && e.isAdult() && e.getTarget() == null)) {
+                    if (piglin == null || pg.distanceTo(p) < piglin.distanceTo(p)) piglin = pg;
+                }
+                if (piglin == null) {
+                    fail("no calm adult piglin within 32 blocks (they live in crimson forests and nether wastes, not in warped forests). Got " + pearls + " pearls");
+                    return;
+                }
+            }
+            status = "bartering with a piglin, " + given + "/" + ingots + " ingots, " + pearls + " pearls";
+            if (piglin.distanceTo(p) > 3) {
+                if (b.nav.state() != Nav.St.WORKING || ticks % 20 == 0) b.nav.go(PathSearch.near(piglin.getX(), piglin.getY(), piglin.getZ(), 2.5), true);
+                if (b.nav.tick(p) == Nav.St.FAILED && ticks > 600) fail("could not reach a piglin");
+                return;
+            }
+            b.nav.stop(p);
+            Body.lookAt(p, piglin);
+            for (ItemStack st : Inv.take(p, x -> x.is(Items.GOLD_INGOT), 1)) p.drop(st, false, true);
+            given++;
+            wait = 160;
+        }
+
+        @Override
+        void cleanup(Bot b, ServerPlayer p) {
+            b.nav.stop(p);
+        }
+    }
+
+    /**
+     * Too hurt to fight where fleeing does not work (blazes fly after it, the fortress is narrow and lava is near): wall
+     * itself in with junk blocks at feet and head height plus a roof, eat until healed, then dig back out.
+     */
+    static final class Bunker {
+        final BlockPos at;
+        final List<BlockPos> placed = new ArrayList<>();
+        private final List<BlockPos> todo = new ArrayList<>();
+        private int ticks;
+        private boolean leaving;
+        private Body.Digger digger;
+
+        private Bunker(BlockPos at) {
+            this.at = at;
+            for (Direction d : Direction.Plane.HORIZONTAL) {
+                todo.add(at.relative(d));
+                todo.add(at.relative(d).above());
+            }
+            todo.add(at.above(2));
+        }
+
+        static Bunker start(ServerPlayer p) {
+            if (!p.onGround() || p.isInWater() || p.isInLava() || Inv.count(p, Inv.JUNK) < 6) return null;
+            ServerLevel lvl = p.serverLevel();
+            BlockPos at = p.blockPosition();
+            if (!lvl.getBlockState(at.below()).isFaceSturdy(lvl, at.below(), Direction.UP)) return null;
+            int open = 0;
+            for (Direction d : Direction.Plane.HORIZONTAL) {
+                if (lvl.getBlockState(at.relative(d)).canBeReplaced() || lvl.getBlockState(at.relative(d).above()).canBeReplaced()) open++;
+            }
+            return open == 0 ? null : new Bunker(at);
+        }
+
+        /** True while busy. */
+        boolean tick(Bot b, ServerPlayer p, boolean healed) {
+            ticks++;
+            ServerLevel lvl = p.serverLevel();
+            p.zza = 0;
+            p.xxa = 0;
+            p.setSprinting(false);
+            if (!p.blockPosition().equals(at) && !leaving) return false;
+            if (!leaving) {
+                if (ticks > 20 * 90 || healed && ticks > 40) leaving = true;
+                else {
+                    if (ticks % 2 == 0 && !todo.isEmpty()) {
+                        BlockPos c = todo.remove(0);
+                        if (lvl.getBlockState(c).canBeReplaced() && !lvl.getFluidState(c).is(FluidTags.LAVA)) {
+                            Inv.hold(p, Inv.JUNK);
+                            Body.lookAt(p, Vec3.atCenterOf(c));
+                            if (Body.place(p, c) == null && !lvl.getBlockState(c).canBeReplaced()) placed.add(c);
+                            else if (ticks < 40) todo.add(c);
+                        }
+                    }
+                    return true;
+                }
+            }
+            // Dig out again, the side walls first and the roof last, so it leaves the spot as it found it.
+            if (digger == null) {
+                placed.removeIf(c -> lvl.getBlockState(c).isAir());
+                if (placed.isEmpty()) return false;
+                digger = new Body.Digger(placed.get(0));
+            }
+            int r = digger.tick(p, new StringBuilder());
+            if (r != 0) {
+                placed.remove(digger.pos);
+                digger = null;
+            }
+            return true;
         }
     }
 }
