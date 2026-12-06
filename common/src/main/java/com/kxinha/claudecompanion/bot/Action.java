@@ -47,6 +47,11 @@ abstract class Action {
         return true;
     }
 
+    /** A long job that picks up again by itself after the bot pillars up out of a crowd and comes back down. */
+    boolean resumesAfterPillar() {
+        return false;
+    }
+
     /** It fights from a fixed spot by itself (a shelter): the defend reflex stays out of it. */
     boolean ownsCombat() {
         return false;

@@ -270,6 +270,9 @@ final class Fight {
         boolean safe = true;
         for (net.minecraft.world.entity.Mob m : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.Mob.class,
                 p.getBoundingBox().inflate(3.5), m -> m.isAlive() && m.getTarget() == p && heavyHitter(m))) {
+            // Out of its own reach (mob width x2 squared plus ours, the 1.20 melee rule) it cannot strike back.
+            double w = m.getBbWidth() * 2;
+            if (m.distanceToSqr(p.getX(), p.getY(), p.getZ()) > w * w + p.getBbWidth() + 0.6) continue;
             if (m.swinging && m.swingTime <= 2) b.swingWindow.put(m.getId(), b.tickCount + 13 - m.swingTime);
             Integer until = b.swingWindow.get(m.getId());
             if (until == null || b.tickCount > until) safe = false;

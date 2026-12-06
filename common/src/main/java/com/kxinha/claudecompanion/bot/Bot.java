@@ -768,7 +768,10 @@ public final class Bot {
             nav.stop(p);
         }
         int threats = 0;
-        if (t == null || fightTicks % 20 == 19) {
+        boolean heavyClose = (t == null || !Fight.heavyHitter(t)) && tickCount % 4 == 0
+                && !p.serverLevel().getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(3.5),
+                        m -> m.isAlive() && m.getTarget() == p && Fight.heavyHitter(m)).isEmpty();
+        if (t == null || fightTicks % 20 == 19 || heavyClose) {
             // Who first: what attacks it, shooters, a creeper coming close, the nearly dead; then the nearest.
             LivingEntity best = null;
             double bestScore = Double.MAX_VALUE;
@@ -877,6 +880,8 @@ public final class Bot {
         else if (m instanceof Mob mob && mob.getTarget() == p && d < 4) sc -= 5;
         if (m instanceof Creeper && d < 7) sc -= 4;
         if (m.getHealth() <= 6) sc -= 2;
+        // A wither skeleton or the like right on it hits for a quarter of its health: it goes first, shield towards it.
+        if (Fight.heavyHitter(m) && m instanceof Mob mob && mob.getTarget() == p && d < 3.5) sc -= 10;
         return sc;
     }
 
@@ -922,7 +927,7 @@ public final class Bot {
         if (Inv.count(p, Inv.JUNK) < h) return false;
         if (!p.serverLevel().noCollision(p, p.getBoundingBox().move(0, h + 0.5, 0))) return false;
         nav.stop(p);
-        if (action != null && !action.done()) stopCurrent(p, "surrounded, pillared up to survive");
+        if (action != null && !action.done() && !action.resumesAfterPillar()) stopCurrent(p, "surrounded, pillared up to survive");
         pillarBase = p.blockPosition();
         pillarHeight = h;
         pillarLeft = h;
