@@ -241,6 +241,42 @@ final class Fight {
 
     // Shield
 
+    /**
+     * Its drops would be lost: nothing solid under it (void) or lava first, where items burn. Blazes hover over the
+     * lava sea next to fortress bridges, and a rod only counts if it lands on the bridge.
+     */
+    static boolean dropLost(LivingEntity t) {
+        var lvl = t.level();
+        net.minecraft.core.BlockPos.MutableBlockPos c = t.blockPosition().mutable();
+        for (int i = 0; i < 48 && c.getY() > lvl.getMinBuildHeight(); i++, c.move(0, -1, 0)) {
+            var st = lvl.getBlockState(c);
+            if (st.getFluidState().is(net.minecraft.tags.FluidTags.LAVA) || st.getBlock() instanceof net.minecraft.world.level.block.BaseFireBlock) return true;
+            if (!st.getCollisionShape(lvl, c).isEmpty()) return false;
+        }
+        return true;
+    }
+
+    /** A blaze one hit from death over lava: wait behind the shield until it drifts back over the bridge. */
+    static boolean holdFire(LivingEntity t) {
+        return t instanceof Blaze && t.getHealth() <= 11 && dropLost(t);
+    }
+
+    /**
+     * Safe to drop the shield for a swing: every hard hitter in reach has just struck (a mob swings its arm when it
+     * attacks and then waits 20 ticks), so there is a window before the next blow. Unknown timing counts as unsafe.
+     */
+    static boolean swingWindow(Bot b, ServerPlayer p) {
+        b.swingWindow.values().removeIf(until -> until < b.tickCount - 40);
+        boolean safe = true;
+        for (net.minecraft.world.entity.Mob m : p.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.Mob.class,
+                p.getBoundingBox().inflate(3.5), m -> m.isAlive() && m.getTarget() == p && heavyHitter(m))) {
+            if (m.swinging && m.swingTime <= 2) b.swingWindow.put(m.getId(), b.tickCount + 13 - m.swingTime);
+            Integer until = b.swingWindow.get(m.getId());
+            if (until == null || b.tickCount > until) safe = false;
+        }
+        return safe;
+    }
+
     static boolean heavyHitter(LivingEntity t) {
         return t instanceof net.minecraft.world.entity.monster.WitherSkeleton || t instanceof net.minecraft.world.entity.monster.Vindicator
                 || t instanceof net.minecraft.world.entity.monster.piglin.PiglinBrute || t instanceof net.minecraft.world.entity.monster.Ravager;
@@ -490,6 +526,17 @@ final class Fight {
             guard(b, p, true);
             return true;
         }
+        if (holdFire(t) && hasShield(p)) {
+            if (p.isUsingItem() && !blocking(p)) p.stopUsingItem();
+            c.ranged = false;
+            if (b.nav.state() == Nav.St.WORKING) b.nav.stop(p);
+            p.zza = 0;
+            p.xxa = 0;
+            p.setSprinting(false);
+            Body.lookAt(p, t.getEyePosition());
+            guard(b, p, true);
+            return true;
+        }
         if (wantsBow(p, t, c)) {
             if (blocking(p)) p.stopUsingItem();
             shoot(b, p, t, c);
@@ -519,7 +566,8 @@ final class Fight {
         if (r <= REACH && sees) {
             boolean falling = !p.onGround() && p.fallDistance > 0 && !inWater;
             boolean airborne = !p.onGround() && !inWater && !p.onClimbable();
-            if (falling && strength >= 0.9f || !airborne && strength >= 0.95f && (!canCrit || c.readyTicks > 15)) {
+            boolean window = !heavy || swingWindow(b, p);
+            if (window && (falling && strength >= 0.9f || !airborne && strength >= 0.95f && (!canCrit || c.readyTicks > 15))) {
                 // A player cannot swing while the shield is up.
                 if (blocking(p)) p.stopUsingItem();
                 boolean creeper = t instanceof Creeper;
@@ -568,7 +616,7 @@ final class Fight {
             brake(p);
             dodge(b, p, dx, dz);
             // Shield up while the swing charges, down again just before the jump hit.
-            guard(b, p, heavy ? !(strength >= 0.95f && r <= REACH && sees) : r <= REACH + 1.0 && ticksLeft > 7 || incoming(b, p, t, true));
+            guard(b, p, heavy || r <= REACH + 1.0 && ticksLeft > 7 || incoming(b, p, t, true));
             c.navFails = 0;
             return true;
         }

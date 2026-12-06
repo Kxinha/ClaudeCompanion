@@ -56,6 +56,20 @@ final class Body {
         }
 
         /** 1 done, 0 working, -1 failed. */
+        /** Breaking it would drop the bot: it stands on it and below is lava or more than 3 blocks of air. */
+        private boolean underFeetOverDrop(ServerPlayer p, ServerLevel lvl) {
+            if (pos.getY() != (int) Math.floor(p.getY() - 0.01)) return false;
+            if (!p.getBoundingBox().deflate(0.001).move(0, -0.5, 0).intersects(new net.minecraft.world.phys.AABB(pos))) return false;
+            BlockPos.MutableBlockPos c = pos.mutable();
+            for (int i = 0; i < 4; i++) {
+                c.move(0, -1, 0);
+                BlockState b = lvl.getBlockState(c);
+                if (b.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)) return true;
+                if (!b.getCollisionShape(lvl, c).isEmpty() || b.getFluidState().is(net.minecraft.tags.FluidTags.WATER)) return false;
+            }
+            return true;
+        }
+
         int tick(ServerPlayer p, StringBuilder why) {
             ServerLevel lvl = p.serverLevel();
             BlockState s = lvl.getBlockState(pos);
@@ -66,6 +80,10 @@ final class Body {
             }
             if (eyeDist(p, pos) > 5.5) {
                 why.append("block out of reach");
+                return -1;
+            }
+            if (!started && underFeetOverDrop(p, lvl)) {
+                why.append("that block holds me up over a deep drop or lava");
                 return -1;
             }
             started = true;
