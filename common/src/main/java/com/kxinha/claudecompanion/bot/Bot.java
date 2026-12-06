@@ -1413,7 +1413,7 @@ public final class Bot {
         if (p.getArmorValue() < 12) return iron >= 5 ? "craft iron armor (helmet 5, chestplate 8, leggings 7, boots 4 ingots)" : "mine more iron for armor";
         if (!bed && nearestPlace(p, "bed") == null) return "make a bed (3 wool from sheep, 3 planks) to skip nights";
         if (tier == 3) return diamonds >= 3 ? "craft a diamond pickaxe" : "look for diamonds deep down (y -58 to 0), with torches and food";
-        return null;
+        return Vanilla.endgame(p);
     }
 
     private String hints(ServerPlayer p) {

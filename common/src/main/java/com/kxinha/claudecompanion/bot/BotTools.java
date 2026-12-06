@@ -125,6 +125,14 @@ public final class BotTools {
                 props("radius", "integer", "Default 16, max 48.",
                         "item", "string", "Block to fill with, default any dirt, cobblestone or similar you carry.",
                         "tunnels", "boolean", "Also fill dug cells deep underground (tunnels, caves)."))); 
+        a.add(tool("nether_portal", "Make a Nether portal in one go: if you have fewer than 10 obsidian it pours your water bucket on a lava pool "
+                        + "nearby (within 32 blocks), takes the water back and mines the obsidian with a diamond pickaxe, again until 10; then builds "
+                        + "a 4 wide 5 tall frame (filler blocks in the 4 corners) in front of you and lights it with flint and steel.",
+                props("x", "integer", "Optional bottom left corner of the frame; omit to pick open flat ground in front of you.",
+                        "y", "integer", "", "z", "integer", "")));
+        a.add(tool("use_portal", "Walk into the nearest lit Nether portal (or End portal with end true) within 48 blocks and stand in it "
+                        + "until it takes you to the other dimension. Write the portal coordinates in your notes first, it is your way home.",
+                props("end", "boolean", "Use an End portal instead of a Nether portal.")));
         if (Tfc.loaded()) {
             a.add(tool("knap", "TerraFirmaCraft knapping: shape rocks (2 or more in a stack), clay (5), leather or similar into a tool head, mold or vessel, "
                             + "like a player clicking the knapping grid. Picks the right pattern by itself. Then craft the head with a stick into the tool.",
@@ -204,7 +212,7 @@ public final class BotTools {
         return switch (name) {
             case "status", "chat", "go_to", "follow", "stop", "mine", "collect_items", "craft", "smelt", "place_block", "break_block",
                     "attack", "explore", "build", "eat", "equip", "give", "use_item", "use_block", "use_entity", "container", "wait", "set_goal",
-                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook", "screen", "cast", "smith", "charcoal_pit", "forge", "alloy" -> true;
+                    "finish_goal", "set_notes", "fish", "fill_holes", "guard", "build_house", "light_area", "farm", "knap", "drink", "firepit", "pit_kiln", "cook", "screen", "cast", "smith", "charcoal_pit", "forge", "alloy", "nether_portal", "use_portal" -> true;
             default -> false;
         };
     }
@@ -656,6 +664,14 @@ public final class BotTools {
                 Object o = Plans.house(b, p, x, y, z, wd, dp, clamp(integer(a, "height", Math.min(wd, dp) >= 11 ? 4 : 3), 3, 6),
                         str(a, "door", "").toLowerCase(Locale.ROOT), str(a, "material", ""), str(a, "roof", ""), bool(a, "windows", true), bool(a, "torches", true),
                         cabin, bool(a, "gather", true));
+                return o instanceof String msg ? new Err(msg) : o;
+            }
+            case "use_portal" -> {
+                return new Vanilla.UsePortal(bool(a, "end", false));
+            }
+            case "nether_portal" -> {
+                BlockPos at = a.has("x") && a.has("z") ? new BlockPos(integer(a, "x", 0), integer(a, "y", p.getBlockY()), integer(a, "z", 0)) : null;
+                Object o = Vanilla.portal(b, p, at);
                 return o instanceof String msg ? new Err(msg) : o;
             }
             case "farm" -> {
