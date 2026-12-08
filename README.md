@@ -51,7 +51,7 @@ Since 1.2.0 Claude can also **join as a second player** with `/claude spawn`. Th
 | 1.21.1 | Fabric (needs Fabric API) | `claudecompanion-fabric-1.21.1-<version>.jar` |
 | 1.21.1 | Quilt (needs Fabric API) | same Fabric jar |
 
-Download the jars from the [GitHub releases](https://github.com/gabrielmf1998/ClaudeCompanion/releases) or the [GitLab releases](https://gitlab.com/gabriel17166/ClaudeCompanion/releases).
+Download the jars from the [GitHub releases](https://github.com/Kxinha/ClaudeCompanion/releases) or the [GitLab releases](https://gitlab.com/kxinha/ClaudeCompanion/releases).
 
 ## What you need before installing
 
