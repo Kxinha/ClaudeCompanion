@@ -6,8 +6,8 @@
 	"description": "${description}",
 	"authors": ["Kxinha"],
 	"contact": {
-		"sources": "https://github.com/gabrielmf1998/ClaudeCompanion",
-		"issues": "https://github.com/gabrielmf1998/ClaudeCompanion/issues"
+		"sources": "https://github.com/Kxinha/ClaudeCompanion",
+		"issues": "https://github.com/Kxinha/ClaudeCompanion/issues"
 	},
 	"license": "MIT",
 	"environment": "*",
