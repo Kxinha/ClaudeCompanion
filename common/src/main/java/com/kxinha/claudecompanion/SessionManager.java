@@ -109,6 +109,7 @@ public final class SessionManager {
             case "new", "reset" -> s.reset();
             case "stop", "cancel" -> s.cancel(true);
             case "status" -> s.status();
+            case "update" -> Updater.update(msg -> server.execute(() -> src.sendSystemMessage(msg)));
             default -> s.submit(text);
         }
     }
@@ -158,6 +159,7 @@ public final class SessionManager {
         String p = String.join(" or ", Config.chatPrefixes);
         s.info("Talk to me by starting a chat message with " + p + ", or use /claude <message>.");
         s.info("/claude new starts a new conversation, /claude stop cancels, /claude status shows the state.");
+        s.info("/claude update downloads and installs the newest version of this mod.");
         s.info("/claude model <opus|sonnet|haiku|fable> picks the model, /claude effort <low|medium|high|xhigh|max> picks the reasoning effort.");
         s.info("/claude spawn calls a Claude companion that plays with you in survival, /claude bot help shows its commands.");
         s.info(Config.fullPcAccess
