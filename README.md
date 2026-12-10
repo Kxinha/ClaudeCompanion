@@ -76,6 +76,8 @@ Every message you send to Claude uses your own Claude plan or API credits, the s
 3. Put the jar that matches your Minecraft version and loader in your `mods` folder. On NeoForge 1.21.1 use the NeoForge jar, on NeoForge 1.20.1 use the Forge jar.
 4. Start the game, open a world and type `@claude hello` in chat.
 
+**Updating.** Since 1.21.0 the mod tells you in chat when a new version is out. Click **[Update now]** or type `/claude update`. It downloads the jar for your loader and Minecraft version from GitHub (or GitLab), checks its SHA-256 and swaps the old jar when you close the game.
+
 Players who join your world do not need the mod. Only the side that hosts the world needs it.
 
 ## Using it
@@ -89,6 +91,7 @@ Players who join your world do not need the mod. Only the side that hosts the wo
 | `/claude status` | Show whether Claude is busy, the model and the effort |
 | `/claude model <opus, sonnet, haiku, fable, default>` | Pick the model, saved to the config |
 | `/claude effort <low, medium, high, xhigh, max, default>` | Pick the reasoning effort, saved to the config |
+| `/claude update` | Download and install the newest version, used the next time the game starts |
 | `/claude help` | Short help in game |
 
 While Claude works you see `Claude is thinking... 5s` above the hotbar, and every action shows up as a gray line in chat. The conversation continues across messages and game restarts, stored per world in `<world>/claudecompanion/sessions.properties`.
@@ -253,6 +256,7 @@ The companion bot runs in `<game folder>/claudecompanion/bot` by default, so it 
 | `allowedPlayers` | empty | Extra player names or UUIDs allowed to use Claude |
 | `allowWeb` | `true` | Allow WebSearch, WebFetch and `mod_page` |
 | `fullPcAccess` | `false` | **Danger**, see below |
+| `checkUpdates` | `true` | Look for a new version of the mod at most once a day |
 | `botName` | `Claude` | Default companion name |
 | `botModel` | `sonnet` | Companion model, also `/claude bot model` |
 | `botEffort` | `low` | Companion reasoning effort, also `/claude bot effort` |
@@ -282,6 +286,8 @@ The companion bot runs in `<game folder>/claudecompanion/bot` by default, so it 
 **The companion bot** plays in survival and has no command tool at all, so it cannot give items or change the world beyond what a normal player can do. Outside the game it can only edit its own memory folder and use the web. Only you and players in `allowedPlayers` can command it.
 
 **`mod_page`.** It sends only the SHA-1 hash of the mod's jar to the public Modrinth API (no account, no player data), and only when `allowWeb` is on (`botAllowWeb` for the bot).
+
+**Updates.** The check asks GitHub (or GitLab) for the latest release number and sends nothing about you. `checkUpdates=false` turns it off. Only people allowed to use Claude can run `/claude update`.
 
 **The bridge.** The mod listens only on `127.0.0.1` on a random port, protected by a random token that changes every time the world starts. Nothing is exposed to your network.
 

@@ -15,5 +15,8 @@ public interface Platform {
 
     Path configDir();
 
+    /** The jar this mod was loaded from, or null when it is not a plain jar. */
+    Path modJar();
+
     List<ModInfo> mods();
 }

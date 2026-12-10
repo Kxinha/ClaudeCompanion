@@ -24,6 +24,7 @@ public final class Config {
     public static volatile List<String> allowedPlayers = List.of();
     public static volatile boolean allowWeb = true;
     public static volatile boolean fullPcAccess = false;
+    public static volatile boolean checkUpdates = true;
 
     public static volatile String botName = "Claude";
     public static volatile String botModel = "sonnet";
@@ -78,6 +79,7 @@ public final class Config {
             allowedPlayers = list(p.getProperty("allowedPlayers"), allowedPlayers);
             allowWeb = parseBool(p.getProperty("allowWeb"), allowWeb);
             fullPcAccess = parseBool(p.getProperty("fullPcAccess"), fullPcAccess);
+            checkUpdates = parseBool(p.getProperty("checkUpdates"), checkUpdates);
             String bn = p.getProperty("botName", botName).trim();
             if (bn.matches("[A-Za-z0-9_]{3,16}")) botName = bn;
             botModel = p.getProperty("botModel", botModel).trim();
@@ -138,6 +140,8 @@ public final class Config {
         entry(b, "fullPcAccess", String.valueOf(fullPcAccess),
                 "DANGER. true runs Claude with bypassPermissions and every tool, including Bash, on this computer.",
                 "false (default) allows only the Minecraft tools, reading files, editing Claude's own memory folder and the web.");
+        entry(b, "checkUpdates", String.valueOf(checkUpdates),
+                "Look for a new version of this mod at most once a day and say so in chat. /claude update installs it.");
         b.append("# Companion bot (/claude spawn). It is a separate player with its own Claude conversation and memory.\n\n");
         entry(b, "botName", botName,
                 "Default name for /claude spawn, 3 to 16 letters, digits or underscores.");

@@ -42,6 +42,17 @@ public final class ClaudeCompanionFabric implements ModInitializer {
         }
 
         @Override
+        public Path modJar() {
+            try {
+                var paths = FabricLoader.getInstance().getModContainer(ClaudeCompanion.MOD_ID)
+                        .map(c -> c.getOrigin().getPaths()).orElse(List.of());
+                return paths.size() == 1 ? paths.get(0) : null;
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        @Override
         public Path configDir() {
             return FabricLoader.getInstance().getConfigDir();
         }

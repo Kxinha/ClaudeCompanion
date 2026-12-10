@@ -51,6 +51,16 @@ public final class ClaudeCompanionNeoForge {
         }
 
         @Override
+        public Path modJar() {
+            try {
+                return ModList.get().getModContainerById(ClaudeCompanion.MOD_ID)
+                        .map(c -> c.getModInfo().getOwningFile().getFile().getFilePath()).orElse(null);
+            } catch (RuntimeException e) {
+                return null;
+            }
+        }
+
+        @Override
         public Path configDir() {
             return FMLPaths.CONFIGDIR.get();
         }

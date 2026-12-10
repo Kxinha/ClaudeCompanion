@@ -32,6 +32,7 @@ public final class ClaudeCompanion {
     public static void init(Platform p) {
         platform = p;
         Config.init(p.configDir());
+        Updater.init();
         LOG.info("Claude Companion {} on {}", p.modVersion(), p.loaderName());
     }
 
@@ -46,6 +47,7 @@ public final class ClaudeCompanion {
             sessions = new SessionManager(server, bridge);
             bots = new BotManager(server, sessions);
             sessions.setBots(bots);
+            Updater.dailyCheck();
             LOG.info("Claude Companion bridge listening on 127.0.0.1:{}", bridge.port());
         } catch (Exception e) {
             LOG.error("Claude Companion could not start its MCP bridge", e);
@@ -59,6 +61,7 @@ public final class ClaudeCompanion {
     public static void serverTick(MinecraftServer server) {
         BotManager b = bots;
         if (b == null) return;
+        Updater.tick(server, sessions);
         try {
             b.tick();
         } catch (RuntimeException e) {
@@ -110,7 +113,7 @@ public final class ClaudeCompanion {
                 .then(Commands.argument("message", StringArgumentType.greedyString())
                         .suggests((ctx, builder) -> {
                             String rem = builder.getRemaining().toLowerCase(Locale.ROOT);
-                            List<String> opts = new ArrayList<>(List.of("help", "new", "stop", "status", "model", "effort",
+                            List<String> opts = new ArrayList<>(List.of("help", "new", "stop", "status", "update", "model", "effort",
                                     "spawn", "despawn", "goal", "bot"));
                             for (String m : SessionManager.MODELS) opts.add("model " + m);
                             for (String e : SessionManager.EFFORTS) opts.add("effort " + e);
